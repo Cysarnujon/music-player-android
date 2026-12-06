@@ -1,11 +1,13 @@
-# jaudiotagger performs format and tag discovery at runtime.
--keep class org.jaudiotagger.** { *; }
+# Allow R8 to remove optional desktop-only image/UI paths from jaudiotagger.
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+-dontwarn javax.swing.**
 
-# fpcalc includes native bindings used by the music-recognition feature.
+# Preserve native entry points used by the audio fingerprint library.
 -keep class com.lalilu.fpcalc.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
 
-# Keep annotations and generic signatures used by reflection-based libraries.
+# Keep metadata required by reflection-based libraries.
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
