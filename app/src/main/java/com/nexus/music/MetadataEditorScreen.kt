@@ -38,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,7 +62,11 @@ import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
 
 @Composable
-fun MetadataEditorScreen(modifier: Modifier = Modifier) {
+fun MetadataEditorScreen(
+    modifier: Modifier = Modifier,
+    initialUri: Uri? = null,
+    onInitialUriConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
@@ -98,8 +103,7 @@ fun MetadataEditorScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+    fun loadUri(uri: Uri) {
             selectedUri = uri
             busy = true
             status = "Lendo arquivo..."
@@ -153,6 +157,16 @@ fun MetadataEditorScreen(modifier: Modifier = Modifier) {
                 }
                 busy = false
             }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadUri(uri)
+    }
+
+    LaunchedEffect(initialUri) {
+        initialUri?.let {
+            loadUri(it)
+            onInitialUriConsumed()
         }
     }
 
