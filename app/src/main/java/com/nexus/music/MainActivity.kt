@@ -869,17 +869,46 @@ private fun HomeScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
-    val matchingTracks = remember(tracks, query) {
-        if (query.isBlank()) emptyList() else tracks.filter {
-            it.title.contains(query, ignoreCase = true) ||
-                it.artist.contains(query, ignoreCase = true) ||
-                it.album.contains(query, ignoreCase = true) ||
-                it.genre.contains(query, ignoreCase = true) ||
-                it.year.toString().contains(query)
+    var matchingTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var matchingPlaylists by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var visibleSearchResults by remember(query) { mutableIntStateOf(20) }
+    val searchScrollState = rememberScrollState()
+
+    LaunchedEffect(query, tracks, playlists) {
+        if (query.isBlank()) {
+            matchingTracks = emptyList()
+            matchingPlaylists = emptyList()
+            searchLoading = false
+        } else {
+            searchLoading = true
+            kotlinx.coroutines.delay(180L)
+            val result = withContext(Dispatchers.Default) {
+                val music = tracks.filter {
+                    it.title.contains(query, ignoreCase = true) ||
+                        it.artist.contains(query, ignoreCase = true) ||
+                        it.album.contains(query, ignoreCase = true) ||
+                        it.genre.contains(query, ignoreCase = true) ||
+                        it.year.toString().contains(query)
+                }
+                val lists = playlists.keys.filter { it.contains(query, ignoreCase = true) }
+                music to lists
+            }
+            matchingTracks = result.first
+            matchingPlaylists = result.second
+            searchLoading = false
         }
     }
-    val matchingPlaylists = remember(playlists, query) {
-        if (query.isBlank()) emptyList() else playlists.keys.filter { it.contains(query, ignoreCase = true) }
+
+    val totalSearchResults = matchingTracks.size + matchingPlaylists.size
+    LaunchedEffect(searchScrollState, visibleSearchResults, totalSearchResults) {
+        kotlinx.coroutines.flow.snapshotFlow { searchScrollState.value }
+            .collect { scrollPosition ->
+                val remaining = searchScrollState.maxValue - scrollPosition
+                if (remaining < 180 && visibleSearchResults < totalSearchResults) {
+                    visibleSearchResults = (visibleSearchResults + 20).coerceAtMost(totalSearchResults)
+                }
+            }
     }
     val albumCount = tracks.map { it.album }.filter { it.isNotBlank() }.distinct().size
     val artistCount = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size
@@ -943,18 +972,18 @@ private fun HomeScreen(
                 ) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()).padding(8.dp),
+                            .verticalScroll(searchScrollState).padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            "${matchingTracks.size + matchingPlaylists.size} resultados",
+                            if (searchLoading) "Pesquisando..." else "$totalSearchResults resultados",
                             color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
-                        if (matchingTracks.isEmpty() && matchingPlaylists.isEmpty()) {
+                        if (!searchLoading && totalSearchResults == 0) {
                             Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                         }
-                        matchingTracks.forEach { track ->
+                        matchingTracks.take(visibleSearchResults).forEach { track ->
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark).clickable { onPlay(track) }.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -968,7 +997,7 @@ private fun HomeScreen(
                                 Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent, modifier = Modifier.size(18.dp))
                             }
                         }
-                        matchingPlaylists.forEach { name ->
+                        matchingPlaylists.take((visibleSearchResults - matchingTracks.size).coerceAtLeast(0)).forEach { name ->
                             Row(
                                 Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
@@ -978,6 +1007,13 @@ private fun HomeScreen(
                                 Text(name, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(horizontal = 9.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(18.dp))
                             }
+                        }
+                        if (searchLoading || visibleSearchResults < totalSearchResults) {
+                            Text(
+                                if (searchLoading) "Atualizando resultados..." else "Role para carregar mais",
+                                color = Muted, fontSize = 10.sp,
+                                modifier = Modifier.fillMaxWidth().padding(8.dp)
+                            )
                         }
                     }
                 }
