@@ -191,6 +191,8 @@ private fun NexusMusicApp() {
                             onPlayPause = {
                                 if (player?.isPlaying == true) player?.pause() else player?.play()
                             },
+                            isFavorite = track.id in favoriteIds,
+                            onToggleFavorite = { toggleFavorite(track) },
                             onNext = {
                                 val index = tracks.indexOfFirst { it.id == track.id }
                                 if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
@@ -240,7 +242,9 @@ private fun NexusMusicApp() {
                     onNext = {
                         val index = tracks.indexOfFirst { it.id == currentTrack!!.id }
                         if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
-                    }
+                    },
+                    isFavorite = currentTrack!!.id in favoriteIds,
+                    onToggleFavorite = { toggleFavorite(currentTrack!!) }
                 )
             } else when (selectedTab) {
                 "Início" -> HomeScreen(
@@ -520,8 +524,13 @@ private fun LibraryScreen(
     }
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(26.dp))
-        Text("Sua biblioteca", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Text("${tracks.size} músicas encontradas no dispositivo", color = Muted, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Sua biblioteca", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                Text("${tracks.size} músicas encontradas no dispositivo", color = Muted, fontSize = 12.sp)
+            }
+            OverflowActionsMenu(actions = listOf("Atualizar biblioteca" to onRequestPermission))
+        }
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(
             value = searchQuery,
@@ -580,8 +589,13 @@ private fun LibraryScreen(
                             Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
-                        IconButton(onClick = { onToggleFavorite(track) }) { Icon(Icons.Rounded.Favorite, "Favorito", tint = if (track.id in favoriteIds) Accent else Muted) }
-                        IconButton(onClick = { showAddDialog = true }) { Icon(Icons.Rounded.PlaylistAdd, "Adicionar à playlist", tint = Muted) }
+                        OverflowActionsMenu(
+                            actions = listOf(
+                                "Reproduzir agora" to { onPlay(track) },
+                                (if (track.id in favoriteIds) "Remover dos favoritos" else "Adicionar aos favoritos") to { onToggleFavorite(track) },
+                                "Adicionar à playlist" to { showAddDialog = true }
+                            )
+                        )
                         if (showAddDialog) AlertDialog(
                             onDismissRequest = { showAddDialog = false }, title = { Text("Adicionar à playlist") },
                             text = { Column { if (playlists.isEmpty()) Text("Crie uma playlist na aba Playlists primeiro."); playlists.keys.forEach { name -> TextButton(onClick = { onAddToPlaylist(name, track); showAddDialog = false }) { Text(name) } } } },
@@ -598,6 +612,8 @@ private fun LibraryScreen(
 private fun FullPlayerScreen(
     track: MusicTrack,
     playing: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     position: Long,
     onClose: () -> Unit,
     onPlayPause: () -> Unit,
@@ -615,7 +631,12 @@ private fun FullPlayerScreen(
             Spacer(Modifier.weight(1f))
             Text("TOCANDO AGORA", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             Spacer(Modifier.weight(1f))
-            Icon(Icons.Rounded.MoreHoriz, null, tint = Muted)
+            OverflowActionsMenu(
+                actions = listOf(
+                    (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite,
+                    "Fechar player" to onClose
+                )
+            )
         }
         Spacer(Modifier.weight(0.6f))
         Box(
@@ -657,7 +678,11 @@ private fun FullPlayerScreen(
 }
 
 @Composable
-private fun MiniPlayer(track: MusicTrack, playing: Boolean, onPlayPause: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit) {
+private fun MiniPlayer(
+    track: MusicTrack, playing: Boolean, isFavorite: Boolean,
+    onToggleFavorite: () -> Unit, onPlayPause: () -> Unit,
+    onNext: () -> Unit, onOpen: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -672,6 +697,30 @@ private fun MiniPlayer(track: MusicTrack, playing: Boolean, onPlayPause: () -> U
         }
         IconButton(onClick = onNext) {
             Icon(Icons.Rounded.SkipNext, null, tint = Color.White)
+        }
+        OverflowActionsMenu(
+            actions = listOf(
+                "Abrir player" to onOpen,
+                (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite
+            )
+        )
+    }
+}
+
+@Composable
+private fun OverflowActionsMenu(actions: List<Pair<String, () -> Unit>>) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Rounded.MoreVert, contentDescription = "Mais opções", tint = Color.White)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            actions.forEach { (label, action) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = { expanded = false; action() }
+                )
+            }
         }
     }
 }
