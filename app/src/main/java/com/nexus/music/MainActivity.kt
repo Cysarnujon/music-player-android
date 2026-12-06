@@ -560,6 +560,10 @@ private fun loadLocalMusic(
     val result = mutableListOf<MusicTrack>()
     val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val queryArgs = Bundle().apply {
+            putString(
+                android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                selection
+            )
             putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
             putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, offset)
             putStringArray(
