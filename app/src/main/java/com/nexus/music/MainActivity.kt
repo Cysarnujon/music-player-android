@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -67,7 +68,8 @@ data class MusicTrack(
     val genre: String,
     val folder: String,
     val duration: Long,
-    val uri: Uri
+    val uri: Uri,
+    val isOnline: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -318,6 +320,38 @@ private fun NexusMusicApp() {
         startQueueTrack(if (trackIndex >= 0) trackIndex else 0)
     }
 
+    suspend fun playOnlineTrack(track: YouTubeMusicTrack) {
+        val streamUrl = YouTubeMusicSource.resolveStream(track.videoId)
+        val streamUri = Uri.parse(streamUrl)
+        val onlineId = -((track.videoId.hashCode().toLong() and 0x7fffffffL) + 1L)
+        val onlineTrack = MusicTrack(
+            id = onlineId,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            year = 0,
+            genre = "Online",
+            folder = "YouTube Music",
+            duration = track.durationSeconds * 1000L,
+            uri = streamUri,
+            isOnline = true
+        )
+        originalQueueTracks = listOf(onlineTrack)
+        queueTracks = listOf(onlineTrack)
+        queueIndex = 0
+        currentTrack = onlineTrack
+        playbackPosition = 0L
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+            .apply { track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) } }
+            .build()
+        player?.setMediaItem(MediaItem.Builder().setUri(streamUri).setMediaMetadata(metadata).build())
+        player?.prepare()
+        player?.play()
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(
         background = Background, surface = SurfaceDark, primary = Accent,
         onPrimary = Color(0xFF10130B), onBackground = Color.White,
@@ -373,16 +407,17 @@ private fun NexusMusicApp() {
                             onPlayPause = {
                                 if (player?.isPlaying == true) player?.pause() else player?.play()
                             },
-                            isFavorite = track.id in favoriteIds,
-                            onToggleFavorite = { toggleFavorite(track) },
+                            isFavorite = !track.isOnline && track.id in favoriteIds,
+                            onToggleFavorite = { if (!track.isOnline) toggleFavorite(track) },
                             onNext = ::playNext,
                             onOpen = { showFullPlayer = true }
                         )
                     }
                     NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
-                        listOf("Início", "Biblioteca", "Playlists", "Editor").forEach { tab ->
+                        listOf("Início", "Online", "Biblioteca", "Playlists", "Editor").forEach { tab ->
                             val icon = when (tab) {
                                 "Início" -> Icons.Rounded.Home
+                                "Online" -> Icons.Rounded.Public
                                 "Biblioteca" -> Icons.Rounded.LibraryMusic
                                 "Playlists" -> Icons.Rounded.QueueMusic
                                 else -> Icons.Rounded.Edit
@@ -431,8 +466,8 @@ private fun NexusMusicApp() {
                     onSeek = { position -> player?.seekTo(position); playbackPosition = position },
                     onPrevious = ::playPrevious,
                     onNext = ::playNext,
-                    isFavorite = currentTrack!!.id in favoriteIds,
-                    onToggleFavorite = { toggleFavorite(currentTrack!!) },
+                    isFavorite = !currentTrack!!.isOnline && currentTrack!!.id in favoriteIds,
+                    onToggleFavorite = { if (!currentTrack!!.isOnline) toggleFavorite(currentTrack!!) },
                     shuffleEnabled = shuffleEnabled,
                     repeatMode = repeatMode,
                     onToggleShuffle = ::toggleShuffle,
@@ -440,6 +475,10 @@ private fun NexusMusicApp() {
                 )
             } else saveableStateHolder.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
+                "Online" -> YouTubeMusicScreen(
+                    modifier = Modifier.padding(padding),
+                    onPlay = { track -> playOnlineTrack(track) }
+                )
                 "Início" -> HomeScreen(
                     modifier = Modifier.padding(padding),
                     trackCount = tracks.size,
