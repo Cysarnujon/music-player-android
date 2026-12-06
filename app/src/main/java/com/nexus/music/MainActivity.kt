@@ -907,8 +907,11 @@ private fun LibraryTrackRow(
 
 @Composable
 private fun EqualizerScreen(modifier: Modifier = Modifier) {
-    val equalizer = remember {
-        runCatching { android.media.audiofx.Equalizer(0, 0) }.getOrNull()
+    val audioSessionId = PlaybackAudioSession.sessionId.intValue
+    val equalizer = remember(audioSessionId) {
+        if (audioSessionId > 0) runCatching {
+            android.media.audiofx.Equalizer(0, audioSessionId)
+        }.getOrNull() else null
     }
     val bandCount = equalizer?.numberOfBands?.toInt() ?: 0
     val bandRange = equalizer?.bandLevelRange
@@ -947,7 +950,15 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Equalizador", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text(if (equalizer == null) "Não disponível neste dispositivo" else "$bandCount bandas detectadas", color = Muted, fontSize = 11.sp)
+                Text(
+                    when {
+                        audioSessionId <= 0 -> "Inicie uma música para conectar o equalizador"
+                        equalizer == null -> "Equalizador não disponível neste dispositivo"
+                        else -> "$bandCount bandas conectadas ao player"
+                    },
+                    color = Muted,
+                    fontSize = 11.sp
+                )
             }
             Switch(checked = enabled && equalizer != null, onCheckedChange = { enabled = it }, enabled = equalizer != null)
         }
@@ -988,7 +999,12 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
             }
         } else {
             Spacer(Modifier.height(16.dp))
-            Text("O aparelho não disponibilizou bandas de equalização para esta reprodução.", color = Muted, fontSize = 13.sp)
+            Text(
+                if (audioSessionId <= 0) "Aguardando a sessão de áudio do player."
+                else "O aparelho não disponibilizou bandas de equalização para esta sessão.",
+                color = Muted,
+                fontSize = 13.sp
+            )
         }
         Text("As bandas, frequências e limites são lidos do equalizador disponível no Android.", color = Muted, fontSize = 11.sp)
     }
