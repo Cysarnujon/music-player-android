@@ -94,6 +94,7 @@ private fun NexusMusicApp() {
     var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
+    var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
 
     BackHandler(enabled = showFullPlayer || openedPlaylist != null) {
         if (showFullPlayer) showFullPlayer = false else openedPlaylist = null
@@ -283,7 +284,8 @@ private fun NexusMusicApp() {
                     favoriteIds = favoriteIds,
                     playlists = playlists,
                     onToggleFavorite = ::toggleFavorite,
-                    onAddToPlaylist = ::addToPlaylist
+                    onAddToPlaylist = ::addToPlaylist,
+                    onEditMetadata = { track -> trackToEditUri = track.uri; selectedTab = "Editor" }
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
@@ -292,9 +294,14 @@ private fun NexusMusicApp() {
                     onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
                     onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite,
                     onRenamePlaylist = ::renamePlaylist, onDeletePlaylist = ::deletePlaylist,
-                    onRemoveFromPlaylist = ::removeFromPlaylist
+                    onRemoveFromPlaylist = ::removeFromPlaylist,
+                    onEditMetadata = { track -> trackToEditUri = track.uri; selectedTab = "Editor" }
                 )
-                else -> MetadataEditorScreen(modifier = Modifier.padding(padding))
+                else -> MetadataEditorScreen(
+                    modifier = Modifier.padding(padding),
+                    initialUri = trackToEditUri,
+                    onInitialUriConsumed = { trackToEditUri = null }
+                )
             }
         }
     }
@@ -337,9 +344,11 @@ private fun PlaylistScreen(
     openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
     onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack) -> Unit,
     onToggleFavorite: (MusicTrack) -> Unit,
+    onEditMetadata: (MusicTrack) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
-    onRemoveFromPlaylist: (String, MusicTrack) -> Unit
+    onRemoveFromPlaylist: (String, MusicTrack) -> Unit,
+    onEditMetadata: (MusicTrack) -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -392,6 +401,7 @@ private fun PlaylistScreen(
                         OverflowActionsMenu(
                             actions = buildList {
                                 add("Reproduzir agora" to { onPlay(track) })
+                                add("Editar metadados" to { onEditMetadata(track) })
                                 if (isFavorites) add("Remover dos favoritos" to { onToggleFavorite(track) })
                                 else add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
                             }
@@ -580,7 +590,8 @@ private fun LibraryScreen(
     onRequestPermission: () -> Unit,
     onPlay: (MusicTrack) -> Unit,
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
-    onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit
+    onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
+    onEditMetadata: (MusicTrack) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val filteredTracks = remember(tracks, searchQuery) {
@@ -660,6 +671,7 @@ private fun LibraryScreen(
                         OverflowActionsMenu(
                             actions = listOf(
                                 "Reproduzir agora" to { onPlay(track) },
+                                "Editar metadados" to { onEditMetadata(track) },
                                 (if (track.id in favoriteIds) "Remover dos favoritos" else "Adicionar aos favoritos") to { onToggleFavorite(track) },
                                 "Adicionar à playlist" to { showAddDialog = true }
                             )
