@@ -41,6 +41,9 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import java.util.concurrent.Executor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NexusMusicApp() {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val controllerFuture = remember {
         MediaController.Builder(
             context,
@@ -113,20 +117,20 @@ private fun NexusMusicApp() {
     ) { granted ->
         permissionGranted = granted
         permissionDenied = !granted
-        if (granted) tracks = loadLocalMusic(context)
+        if (granted) coroutineScope.launch { tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) } }
     }
 
     fun requestAudioPermission() {
         if (hasAudioPermission(context)) {
             permissionGranted = true
-            tracks = loadLocalMusic(context)
+            coroutineScope.launch { tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) } }
         } else {
             permissionLauncher.launch(audioPermission())
         }
     }
 
     LaunchedEffect(Unit) {
-        if (permissionGranted) tracks = loadLocalMusic(context)
+        if (permissionGranted) tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
         else permissionLauncher.launch(audioPermission())
     }
 
