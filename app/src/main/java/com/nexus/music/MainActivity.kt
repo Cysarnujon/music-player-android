@@ -38,6 +38,8 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import java.util.concurrent.Executor
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Background = Color(0xFF0B0D12)
 private val SurfaceDark = Color(0xFF171A22)
@@ -87,6 +89,9 @@ private fun NexusMusicApp() {
     var isPlaying by remember { mutableStateOf(false) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var playbackPosition by remember { mutableLongStateOf(0L) }
+    var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
+    var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
+    var openedPlaylist by remember { mutableStateOf<String?>(null) }
     var permissionGranted by remember {
         mutableStateOf(hasAudioPermission(context))
     }
@@ -134,6 +139,24 @@ private fun NexusMusicApp() {
             }
             activePlayer.addListener(listener)
             onDispose { activePlayer.removeListener(listener) }
+        }
+    }
+
+    fun toggleFavorite(track: MusicTrack) {
+        favoriteIds = if (track.id in favoriteIds) favoriteIds - track.id else favoriteIds + track.id
+        saveIds(context, "favorites", favoriteIds)
+    }
+
+    fun addToPlaylist(name: String, track: MusicTrack) {
+        playlists = playlists + (name to ((playlists[name] ?: emptySet()) + track.id))
+        savePlaylists(context, playlists)
+    }
+
+    fun createPlaylist(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isNotEmpty() && cleanName !in playlists) {
+            playlists = playlists + (cleanName to emptySet())
+            savePlaylists(context, playlists)
         }
     }
 
@@ -226,12 +249,117 @@ private fun NexusMusicApp() {
                     permissionGranted = permissionGranted,
                     permissionDenied = permissionDenied,
                     onRequestPermission = ::requestAudioPermission,
-                    onPlay = ::playTrack
+                    onPlay = ::playTrack,
+                    favoriteIds = favoriteIds,
+                    playlists = playlists,
+                    onToggleFavorite = ::toggleFavorite,
+                    onAddToPlaylist = ::addToPlaylist
                 )
-                "Playlists" -> EmptySection("Playlists", "Em desenvolvimento: crie e organize suas listas.")
+                "Playlists" -> PlaylistScreen(
+                    tracks = tracks, favoriteIds = favoriteIds, playlists = playlists,
+                    openedPlaylist = openedPlaylist, onOpenPlaylist = { openedPlaylist = it },
+                    onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
+                    onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite
+                )
                 else -> EmptySection("Editor de metadados", "Em desenvolvimento: edição de título, artista, álbum, gênero, ano e capas.")
             }
         }
+    }
+}
+
+private fun loadSavedIds(context: android.content.Context, key: String): Set<Long> =
+    context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE)
+        .getStringSet(key, emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
+
+private fun saveIds(context: android.content.Context, key: String, ids: Set<Long>) {
+    context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE)
+        .edit().putStringSet(key, ids.map { it.toString() }.toSet()).apply()
+}
+
+private fun loadSavedPlaylists(context: android.content.Context): Map<String, Set<Long>> {
+    val raw = context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString("playlists", null) ?: return emptyMap()
+    return runCatching {
+        val json = JSONObject(raw)
+        json.keys().asSequence().associateWith { name ->
+            val array = json.getJSONArray(name)
+            (0 until array.length()).mapNotNull { array.optLong(it).takeIf { id -> id > 0L } }.toSet()
+        }
+    }.getOrDefault(emptyMap())
+}
+
+private fun savePlaylists(context: android.content.Context, playlists: Map<String, Set<Long>>) {
+    val json = JSONObject()
+    playlists.forEach { (name, ids) ->
+        val array = JSONArray()
+        ids.forEach { id -> array.put(id) }
+        json.put(name, array)
+    }
+    context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("playlists", json.toString()).apply()
+}
+
+@Composable
+private fun PlaylistScreen(
+    tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
+    openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
+    onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack) -> Unit,
+    onToggleFavorite: (MusicTrack) -> Unit
+) {
+    var showCreate by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    val isFavorites = openedPlaylist == "♥ Favoritas"
+    val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
+    val selectedTracks = tracks.filter { it.id in selectedIds }
+    Column(Modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(24.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (openedPlaylist != null) IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Voltar", tint = Color.White) }
+            Column(Modifier.weight(1f)) {
+                Text(if (openedPlaylist == null) "Suas playlists" else openedPlaylist, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text(if (openedPlaylist == null) "Organize suas músicas" else "${selectedTracks.size} músicas", color = Muted, fontSize = 12.sp)
+            }
+            if (openedPlaylist == null) IconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "Criar playlist", tint = Accent) }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (openedPlaylist == null) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item { PlaylistRow("♥ Favoritas", favoriteIds.size, true) { onOpenPlaylist("♥ Favoritas") } }
+                items(playlists.keys.toList()) { name -> PlaylistRow(name, playlists[name]?.size ?: 0, false) { onOpenPlaylist(name) } }
+                if (playlists.isEmpty()) item { Text("Toque em + para criar sua primeira playlist.", color = Muted, fontSize = 13.sp) }
+            }
+        } else if (selectedTracks.isEmpty()) {
+            Text("Esta playlist ainda não tem músicas. Abra a Biblioteca e use o botão de adicionar em uma faixa.", color = Muted, fontSize = 13.sp)
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(selectedTracks, key = { it.id }) { track ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).clickable { onPlay(track) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.artist, color = Muted, fontSize = 11.sp)
+                        }
+                        if (isFavorites) IconButton(onClick = { onToggleFavorite(track) }) { Icon(Icons.Rounded.Favorite, "Remover favorito", tint = Accent) }
+                    }
+                }
+            }
+        }
+    }
+    if (showCreate) AlertDialog(
+        onDismissRequest = { showCreate = false }, title = { Text("Nova playlist") },
+        text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, label = { Text("Nome da playlist") }) },
+        confirmButton = { TextButton(onClick = { onCreatePlaylist(newName); newName = ""; showCreate = false }) { Text("Criar") } },
+        dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancelar") } }
+    )
+}
+
+@Composable
+private fun PlaylistRow(name: String, count: Int, favorite: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).clickable(onClick = onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("$count músicas", color = Muted, fontSize = 11.sp)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
     }
 }
 
@@ -370,7 +498,9 @@ private fun LibraryScreen(
     permissionGranted: Boolean,
     permissionDenied: Boolean,
     onRequestPermission: () -> Unit,
-    onPlay: (MusicTrack) -> Unit
+    onPlay: (MusicTrack) -> Unit,
+    favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
+    onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val filteredTracks = remember(tracks, searchQuery) {
@@ -428,6 +558,7 @@ private fun LibraryScreen(
             filteredTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                 items(filteredTracks, key = { it.id }) { track ->
+                    var showAddDialog by remember { mutableStateOf(false) }
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
                             .clickable { onPlay(track) }.padding(12.dp),
@@ -441,6 +572,13 @@ private fun LibraryScreen(
                             Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
+                        IconButton(onClick = { onToggleFavorite(track) }) { Icon(Icons.Rounded.Favorite, "Favorito", tint = if (track.id in favoriteIds) Accent else Muted) }
+                        IconButton(onClick = { showAddDialog = true }) { Icon(Icons.Rounded.PlaylistAdd, "Adicionar à playlist", tint = Muted) }
+                        if (showAddDialog) AlertDialog(
+                            onDismissRequest = { showAddDialog = false }, title = { Text("Adicionar à playlist") },
+                            text = { Column { if (playlists.isEmpty()) Text("Crie uma playlist na aba Playlists primeiro."); playlists.keys.forEach { name -> TextButton(onClick = { onAddToPlaylist(name, track); showAddDialog = false }) { Text(name) } } } },
+                            confirmButton = { TextButton(onClick = { showAddDialog = false }) { Text("Fechar") } }
+                        )
                     }
                 }
             }
