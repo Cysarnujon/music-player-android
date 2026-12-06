@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import java.util.concurrent.Executor
@@ -284,6 +286,15 @@ private fun NexusMusicApp() {
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED) handlePlaybackEnded()
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    isPlaying = false
+                    Toast.makeText(
+                        context,
+                        "Não foi possível reproduzir este arquivo. Verifique se ele ainda está disponível.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
             activePlayer.addListener(listener)
