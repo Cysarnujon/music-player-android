@@ -140,13 +140,22 @@ object MusicRecognitionService {
             c.setRequestProperty("Acoustid-App-Key", appKey)
             if (userKey.isNotBlank()) c.setRequestProperty("Acoustid-User-Key", userKey)
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            val body = listOf("duration" to duration.toString(), "fingerprint" to fingerprint, "meta" to "recordings+releases")
+            val body = listOf("duration" to duration.toString(), "fingerprint" to fingerprint, "meta" to "recordings releases", "format" to "json")
                 .joinToString("&") { "${enc(it.first)}=${enc(it.second)}" }
             c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code == 429) error("Limite de consultas atingido. Aguarde um pouco.")
-            if (code !in 200..299) error("AcoustID respondeu com HTTP $code.")
+            if (code !in 200..299) {
+                val detail = runCatching {
+                    val errorJson = JSONObject(text)
+                    errorJson.optJSONObject("error")?.let { err ->
+                        listOf(err.optString("message"), err.optString("type"), err.optString("reason"))
+                            .filter { it.isNotBlank() }.distinct().joinToString(": ")
+                    }?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+                error("AcoustID respondeu com HTTP $code" + (detail?.let { ": $it" } ?: "."))
+            }
             val json = JSONObject(text)
             if (json.optString("status") != "ok") {
                 val apiError = json.optJSONObject("error")
