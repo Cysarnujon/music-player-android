@@ -166,6 +166,26 @@ private fun NexusMusicApp() {
         }
     }
 
+    fun renamePlaylist(oldName: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isNotEmpty() && oldName in playlists && (clean == oldName || clean !in playlists)) {
+            playlists = playlists - oldName + (clean to (playlists[oldName] ?: emptySet()))
+            savePlaylists(context, playlists)
+            if (openedPlaylist == oldName) openedPlaylist = clean
+        }
+    }
+
+    fun deletePlaylist(name: String) {
+        playlists = playlists - name
+        savePlaylists(context, playlists)
+        if (openedPlaylist == name) openedPlaylist = null
+    }
+
+    fun removeFromPlaylist(name: String, track: MusicTrack) {
+        playlists = playlists + (name to ((playlists[name] ?: emptySet()) - track.id))
+        savePlaylists(context, playlists)
+    }
+
     fun playTrack(track: MusicTrack) {
         currentTrack = track
         player?.let { controller ->
@@ -270,7 +290,9 @@ private fun NexusMusicApp() {
                     tracks = tracks, favoriteIds = favoriteIds, playlists = playlists,
                     openedPlaylist = openedPlaylist, onOpenPlaylist = { openedPlaylist = it },
                     onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
-                    onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite
+                    onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite,
+                    onRenamePlaylist = ::renamePlaylist, onDeletePlaylist = ::deletePlaylist,
+                    onRemoveFromPlaylist = ::removeFromPlaylist
                 )
                 else -> MetadataEditorScreen(modifier = Modifier.padding(padding))
             }
@@ -314,10 +336,16 @@ private fun PlaylistScreen(
     tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
     onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack) -> Unit,
-    onToggleFavorite: (MusicTrack) -> Unit
+    onToggleFavorite: (MusicTrack) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onRemoveFromPlaylist: (String, MusicTrack) -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var renamingPlaylist by remember { mutableStateOf<String?>(null) }
+    var renameValue by remember { mutableStateOf("") }
+    var deleteCandidate by remember { mutableStateOf<String?>(null) }
     val isFavorites = openedPlaylist == "♥ Favoritas"
     val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
     val selectedTracks = tracks.filter { it.id in selectedIds }
@@ -329,13 +357,25 @@ private fun PlaylistScreen(
                 Text(if (openedPlaylist == null) "Suas playlists" else openedPlaylist, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 Text(if (openedPlaylist == null) "Organize suas músicas" else "${selectedTracks.size} músicas", color = Muted, fontSize = 12.sp)
             }
-            if (openedPlaylist == null) IconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "Criar playlist", tint = Accent) }
+            if (openedPlaylist == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OverflowActionsMenu(actions = listOf("Criar playlist" to { showCreate = true }))
+                    IconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "Criar playlist", tint = Accent) }
+                }
+            }
         }
         Spacer(Modifier.height(16.dp))
         if (openedPlaylist == null) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item { PlaylistRow("♥ Favoritas", favoriteIds.size, true) { onOpenPlaylist("♥ Favoritas") } }
-                items(playlists.keys.toList()) { name -> PlaylistRow(name, playlists[name]?.size ?: 0, false) { onOpenPlaylist(name) } }
+                item { PlaylistRow("♥ Favoritas", favoriteIds.size, true, onClick = { onOpenPlaylist("♥ Favoritas") }) }
+                items(playlists.keys.toList()) { name ->
+                    PlaylistRow(
+                        name, playlists[name]?.size ?: 0, false,
+                        onClick = { onOpenPlaylist(name) },
+                        onRename = { renameValue = name; renamingPlaylist = name },
+                        onDelete = { deleteCandidate = name }
+                    )
+                }
                 if (playlists.isEmpty()) item { Text("Toque em + para criar sua primeira playlist.", color = Muted, fontSize = 13.sp) }
             }
         } else if (selectedTracks.isEmpty()) {
@@ -349,12 +389,32 @@ private fun PlaylistScreen(
                             Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(track.artist, color = Muted, fontSize = 11.sp)
                         }
-                        if (isFavorites) IconButton(onClick = { onToggleFavorite(track) }) { Icon(Icons.Rounded.Favorite, "Remover favorito", tint = Accent) }
+                        OverflowActionsMenu(
+                            actions = buildList {
+                                add("Reproduzir agora" to { onPlay(track) })
+                                if (isFavorites) add("Remover dos favoritos" to { onToggleFavorite(track) })
+                                else add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
+                            }
+                        )
                     }
                 }
             }
         }
     }
+    if (renamingPlaylist != null) AlertDialog(
+        onDismissRequest = { renamingPlaylist = null },
+        title = { Text("Renomear playlist") },
+        text = { OutlinedTextField(value = renameValue, onValueChange = { renameValue = it }, singleLine = true, label = { Text("Novo nome") }) },
+        confirmButton = { TextButton(onClick = { onRenamePlaylist(renamingPlaylist!!, renameValue); renamingPlaylist = null }) { Text("Salvar") } },
+        dismissButton = { TextButton(onClick = { renamingPlaylist = null }) { Text("Cancelar") } }
+    )
+    if (deleteCandidate != null) AlertDialog(
+        onDismissRequest = { deleteCandidate = null },
+        title = { Text("Excluir playlist?") },
+        text = { Text("A playlist será removida, mas os arquivos de música não serão apagados.") },
+        confirmButton = { TextButton(onClick = { onDeletePlaylist(deleteCandidate!!); deleteCandidate = null }) { Text("Excluir") } },
+        dismissButton = { TextButton(onClick = { deleteCandidate = null }) { Text("Cancelar") } }
+    )
     if (showCreate) AlertDialog(
         onDismissRequest = { showCreate = false }, title = { Text("Nova playlist") },
         text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, label = { Text("Nome da playlist") }) },
@@ -364,14 +424,22 @@ private fun PlaylistScreen(
 }
 
 @Composable
-private fun PlaylistRow(name: String, count: Int, favorite: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).clickable(onClick = onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text("$count músicas", color = Muted, fontSize = 11.sp)
+private fun PlaylistRow(
+    name: String, count: Int, favorite: Boolean, onClick: () -> Unit,
+    onRename: () -> Unit = {}, onDelete: () -> Unit = {}
+) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("$count músicas", color = Muted, fontSize = 11.sp)
+            }
+            Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
         }
-        Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+        if (!favorite) OverflowActionsMenu(
+            actions = listOf("Abrir playlist" to onClick, "Renomear" to onRename, "Excluir playlist" to onDelete)
+        )
     }
 }
 
