@@ -1,15 +1,28 @@
 package com.nexus.music
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
+object PlaybackAudioSession {
+    val sessionId = mutableIntStateOf(0)
+}
+
+@OptIn(UnstableApi::class)
 class MusicPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
 
     override fun onCreate() {
         super.onCreate()
         val player = ExoPlayer.Builder(this).build()
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                PlaybackAudioSession.sessionId.intValue = audioSessionId
+            }
+        })
         mediaSession = MediaSession.Builder(this, player).build()
     }
 
@@ -22,6 +35,7 @@ class MusicPlaybackService : MediaSessionService() {
             session.release()
         }
         mediaSession = null
+        PlaybackAudioSession.sessionId.intValue = 0
         super.onDestroy()
     }
 }
