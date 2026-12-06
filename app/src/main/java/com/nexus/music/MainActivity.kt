@@ -777,6 +777,7 @@ private fun LibraryScreen(
         visibleTrackCount = 100
         libraryListState.scrollToItem(0)
     }
+    var filteredTracks by remember { mutableStateOf(tracks) }
     LaunchedEffect(libraryListState, visibleTrackCount, filteredTracks.size) {
         snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisibleIndex ->
@@ -786,7 +787,6 @@ private fun LibraryScreen(
             }
     }
     val categories = listOf("Músicas", "Álbuns", "Artistas", "Pastas", "Gêneros", "Ano", "Fila", "Playlists", "Equalizador")
-    var filteredTracks by remember { mutableStateOf(tracks) }
     LaunchedEffect(tracks, searchQuery) {
         kotlinx.coroutines.delay(120L)
         val query = searchQuery.trim()
