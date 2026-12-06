@@ -593,7 +593,7 @@ private fun PlaylistScreen(
                 if (playlists.isEmpty()) item { Text("Toque em + para criar sua primeira playlist.", color = Muted, fontSize = 13.sp) }
             }
         } else if (selectedTracks.isEmpty()) {
-            Text("Esta playlist ainda não tem músicas. Abra a Biblioteca e use o botão de adicionar em uma faixa.", color = Muted, fontSize = 13.sp)
+            Text("Esta playlist ainda não tem músicas. Abra Sua coleção e use o botão de adicionar em uma faixa.", color = Muted, fontSize = 13.sp)
         } else {
             LazyColumn(
                 state = playlistListState,
