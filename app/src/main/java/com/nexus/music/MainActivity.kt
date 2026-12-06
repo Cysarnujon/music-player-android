@@ -11,6 +11,7 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import android.util.LruCache
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -68,6 +69,12 @@ private val Background = Color(0xFF0B0D12)
 private val SurfaceDark = Color(0xFF171A22)
 private val Accent = Color(0xFFB6F36B)
 private val Muted = Color(0xFF9298A5)
+
+// Keep decoded album covers in memory so fast scrolling does not repeatedly
+// reopen audio files and decode the same artwork.
+private val artworkCache = object : LruCache<String, Bitmap>(8 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+}
 
 @Immutable
 data class MusicTrack(
@@ -214,7 +221,10 @@ private fun NexusMusicApp() {
         if (permissionGranted) refreshLibrary() else { libraryLoading = false; permissionLauncher.launch(audioPermission()) }
     }
 
-    LaunchedEffect(player) {
+    LaunchedEffect(player, showFullPlayer) {
+        // The mini-player does not display a position. Avoid waking and
+        // recomposing the whole navigation tree while browsing other screens.
+        if (!showFullPlayer) return@LaunchedEffect
         val activePlayer = player ?: return@LaunchedEffect
 
         // A user can select a track before MediaController finishes connecting.
@@ -850,7 +860,7 @@ private fun decodeArtwork(bytes: ByteArray): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
-    while (bounds.outWidth / sample > 600 || bounds.outHeight / sample > 600) sample *= 2
+    while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) sample *= 2
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
 
@@ -861,9 +871,10 @@ private fun TrackArtwork(
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
     val context = LocalContext.current
-    var artwork by remember(track.uri, track.albumId) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(track.uri, track.albumId) {
-        artwork = withContext(Dispatchers.IO) {
+    val artworkKey = remember(track.id, track.albumId) { if (track.albumId > 0L) "album:${track.albumId}" else "track:${track.id}" }
+    var artwork by remember(artworkKey) { mutableStateOf(artworkCache.get(artworkKey)) }
+    LaunchedEffect(artworkKey, track.uri) {
+        artwork = artworkCache.get(artworkKey) ?: withContext(Dispatchers.IO) {
             val embedded = runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
@@ -871,10 +882,12 @@ private fun TrackArtwork(
                     retriever.embeddedPicture?.let(::decodeArtwork)
                 } finally { retriever.release() }
             }.getOrNull()
-            embedded ?: if (track.albumId > 0L) runCatching {
+            val decoded = embedded ?: if (track.albumId > 0L) runCatching {
                 val artUri = Uri.parse("content://media/external/audio/albumart/${track.albumId}")
                 context.contentResolver.openInputStream(artUri)?.use { decodeArtwork(it.readBytes()) }
             }.getOrNull() else null
+            decoded?.let { artworkCache.put(artworkKey, it) }
+            decoded
         }
     }
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
@@ -942,10 +955,10 @@ private fun HomeScreen(
                 }
             }
     }
-    val albumCount = tracks.map { it.album }.filter { it.isNotBlank() }.distinct().size
-    val artistCount = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size
-    val genreCount = tracks.map { it.genre }.filter { it.isNotBlank() }.distinct().size
-    val yearCount = tracks.map { it.year }.filter { it > 0 }.distinct().size
+    val albumCount = remember(tracks) { tracks.asSequence().map { it.album }.filter { it.isNotBlank() }.distinct().count() }
+    val artistCount = remember(tracks) { tracks.asSequence().map { it.artist }.filter { it.isNotBlank() }.distinct().count() }
+    val genreCount = remember(tracks) { tracks.asSequence().map { it.genre }.filter { it.isNotBlank() }.distinct().count() }
+    val yearCount = remember(tracks) { tracks.asSequence().map { it.year }.filter { it > 0 }.distinct().count() }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
