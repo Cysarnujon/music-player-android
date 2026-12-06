@@ -95,6 +95,7 @@ private fun NexusMusicApp() {
     }
     var selectedTab by rememberSaveable { mutableStateOf("Início") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
+    var genresLoaded by remember { mutableStateOf(false) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
@@ -156,6 +157,19 @@ private fun NexusMusicApp() {
             }
             activePlayer.addListener(listener)
             onDispose { activePlayer.removeListener(listener) }
+        }
+    }
+
+    fun loadGenresIfNeeded() {
+        if (genresLoaded || tracks.isEmpty()) return
+        genresLoaded = true
+        coroutineScope.launch {
+            val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
+            if (genreMap.isNotEmpty()) {
+                tracks = tracks.map { track ->
+                    track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
+                }
+            }
         }
     }
 
@@ -289,6 +303,7 @@ private fun NexusMusicApp() {
                 "Biblioteca" -> LibraryScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
+                    onLoadGenres = ::loadGenresIfNeeded,
                     permissionGranted = permissionGranted,
                     permissionDenied = permissionDenied,
                     onRequestPermission = ::requestAudioPermission,
@@ -532,7 +547,7 @@ private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
                 artist = cursor.getString(artistColumn)?.takeUnless { it == "<unknown>" } ?: "Artista desconhecido",
                 album = cursor.getString(albumColumn)?.takeUnless { it == "<unknown>" } ?: "Álbum desconhecido",
                 year = cursor.getInt(yearColumn),
-                genre = genreByAudioId[id] ?: "Gênero não informado",
+                genre = "Gênero não informado",
                 folder = cursor.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
                 duration = cursor.getLong(durationColumn),
                 uri = ContentUris.withAppendedId(collection, id)
@@ -635,6 +650,7 @@ private fun LibraryScreen(
     permissionGranted: Boolean,
     permissionDenied: Boolean,
     onRequestPermission: () -> Unit,
+    onLoadGenres: () -> Unit,
     onPlay: (MusicTrack) -> Unit,
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
@@ -659,15 +675,18 @@ private fun LibraryScreen(
             }
         }
     }
-    val groupedTracks = remember(category, filteredTracks) {
-        when (category) {
-            "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
-            "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
-            "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
-            "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
-            "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-                .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
-            else -> emptyMap()
+    var groupedTracks by remember { mutableStateOf<Map<String, List<MusicTrack>>>(emptyMap()) }
+    LaunchedEffect(category, filteredTracks) {
+        groupedTracks = withContext(Dispatchers.Default) {
+            when (category) {
+                "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
+                "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
+                "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
+                "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
+                "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
+                    .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
+                else -> emptyMap()
+            }
         }
     }
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
@@ -696,6 +715,7 @@ private fun LibraryScreen(
                     onClick = {
                         category = item
                         if (item == "Playlists") onOpenPlaylists()
+                        if (item == "Gêneros") onLoadGenres()
                     },
                     label = { Text(item, fontSize = 12.sp) },
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF293322), selectedLabelColor = Accent, labelColor = Muted)
