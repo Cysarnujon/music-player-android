@@ -5,6 +5,9 @@ import android.content.ContentUris
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -13,6 +16,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -35,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +74,7 @@ data class MusicTrack(
     val folder: String,
     val duration: Long,
     val uri: Uri,
+    val albumId: Long = -1L,
 )
 
 class MainActivity : ComponentActivity() {
@@ -119,6 +126,8 @@ private fun NexusMusicApp() {
     fun returnToPreviousTab() { if (tabBackStack.size > 1) { tabBackStack.removeAt(tabBackStack.lastIndex); selectedTab = tabBackStack.last() } }
     var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
+    var libraryLoading by remember { mutableStateOf(true) }
+    var libraryProgress by remember { mutableIntStateOf(0) }
     var genresLoaded by remember { mutableStateOf(false) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var queueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
@@ -148,6 +157,22 @@ private fun NexusMusicApp() {
     }
     var permissionDenied by remember { mutableStateOf(false) }
 
+    suspend fun refreshLibrary() {
+        libraryLoading = true
+        libraryProgress = 0
+        try {
+            tracks = withContext(Dispatchers.IO) {
+                loadLocalMusic(context) { progress ->
+                    coroutineScope.launch { libraryProgress = progress }
+                }
+            }
+            libraryProgress = 100
+            kotlinx.coroutines.delay(350)
+        } finally {
+            libraryLoading = false
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -155,8 +180,8 @@ private fun NexusMusicApp() {
         permissionDenied = !granted
         if (granted) coroutineScope.launch {
             genresLoaded = false
-            tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
-        }
+            refreshLibrary()
+        } else libraryLoading = false
     }
 
     fun requestAudioPermission() {
@@ -164,7 +189,7 @@ private fun NexusMusicApp() {
             permissionGranted = true
             coroutineScope.launch {
                 genresLoaded = false
-                tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
+                refreshLibrary()
             }
         } else {
             permissionLauncher.launch(audioPermission())
@@ -172,9 +197,7 @@ private fun NexusMusicApp() {
     }
 
     LaunchedEffect(Unit) {
-        if (permissionGranted) {
-            tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
-        } else permissionLauncher.launch(audioPermission())
+        if (permissionGranted) refreshLibrary() else { libraryLoading = false; permissionLauncher.launch(audioPermission()) }
     }
 
     LaunchedEffect(player) {
@@ -456,7 +479,8 @@ private fun NexusMusicApp() {
                     currentTrack = currentTrack,
                     onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Coleção"); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
-                    onPlay = ::playTrack
+                    onPlay = ::playTrack,
+                    loadingProgress = if (libraryLoading) libraryProgress else null
                 )
                 "Coleção" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
@@ -709,7 +733,8 @@ private fun loadAudioGenres(context: android.content.Context): Map<Long, String>
 }
 
 private fun loadLocalMusic(
-    context: android.content.Context
+    context: android.content.Context,
+    onProgress: (Int) -> Unit = {}
 ): List<MusicTrack> {
     val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
     val projection = arrayOf(
@@ -719,7 +744,8 @@ private fun loadLocalMusic(
         MediaStore.Audio.Media.ALBUM,
         MediaStore.Audio.Media.DURATION,
         MediaStore.Audio.Media.YEAR,
-        MediaStore.Audio.Media.DATA
+        MediaStore.Audio.Media.DATA,
+        MediaStore.Audio.Media.ALBUM_ID
     )
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
     val result = mutableListOf<MusicTrack>()
@@ -738,6 +764,11 @@ private fun loadLocalMusic(
         val durationColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
         val yearColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
         val dataColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+        val albumIdColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+        val total = it.count.coerceAtLeast(1)
+        var processed = 0
+        var lastProgress = -1
+        onProgress(0)
         while (it.moveToNext()) {
             val id = it.getLong(idColumn)
             result += MusicTrack(
@@ -749,12 +780,59 @@ private fun loadLocalMusic(
                 genre = "Gênero não informado",
                 folder = it.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
                 duration = it.getLong(durationColumn),
-                uri = ContentUris.withAppendedId(collection, id)
+                uri = ContentUris.withAppendedId(collection, id),
+                albumId = it.getLong(albumIdColumn)
             )
+            processed++
+            val progress = (processed * 100 / total).coerceIn(0, 100)
+            if (progress != lastProgress) { lastProgress = progress; onProgress(progress) }
         }
     }
     return result
 }
+
+
+private fun decodeArtwork(bytes: ByteArray): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > 600 || bounds.outHeight / sample > 600) sample *= 2
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}.getOrNull()
+
+@Composable
+private fun TrackArtwork(
+    track: MusicTrack,
+    modifier: Modifier = Modifier,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    val context = LocalContext.current
+    var artwork by remember(track.uri, track.albumId) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(track.uri, track.albumId) {
+        artwork = withContext(Dispatchers.IO) {
+            val embedded = runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, track.uri)
+                    retriever.embeddedPicture?.let(::decodeArtwork)
+                } finally { retriever.release() }
+            }.getOrNull()
+            embedded ?: if (track.albumId > 0L) runCatching {
+                val artUri = Uri.parse("content://media/external/audio/albumart/${track.albumId}")
+                context.contentResolver.openInputStream(artUri)?.use { decodeArtwork(it.readBytes()) }
+            }.getOrNull() else null
+        }
+    }
+    Box(modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
+        val image = artwork
+        if (image != null) {
+            Image(image.asImageBitmap(), contentDescription = "Capa de ${track.album}", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Icon(fallbackIcon, null, tint = Accent, modifier = Modifier.fillMaxSize(0.48f))
+        }
+    }
+}
+
 
 @Composable
 private fun HomeScreen(
@@ -764,7 +842,8 @@ private fun HomeScreen(
     currentTrack: MusicTrack?,
     onOpenCollection: (String) -> Unit,
     onOpenPlaylists: (String?) -> Unit,
-    onPlay: (MusicTrack) -> Unit
+    onPlay: (MusicTrack) -> Unit,
+    loadingProgress: Int? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
@@ -790,6 +869,22 @@ private fun HomeScreen(
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
+        if (loadingProgress != null) {
+            item {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceDark).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Carregando sua coleção...", color = Color.White, fontSize = 12.sp)
+                        Text("$loadingProgress%", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    LinearProgressIndicator(
+                        progress = { loadingProgress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                        color = Accent,
+                        trackColor = Color(0xFF343A45)
+                    )
+                }
+            }
+        }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -819,6 +914,44 @@ private fun HomeScreen(
                 shape = RoundedCornerShape(18.dp)
             )
         }
+        if (query.isNotBlank()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        "${matchingTracks.size + matchingPlaylists.size} resultados",
+                        color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    if (matchingTracks.isEmpty() && matchingPlaylists.isEmpty()) {
+                        Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 12.sp)
+                    }
+                    matchingTracks.forEach { track ->
+                        Row(
+                            Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceDark).clickable { onPlay(track) }.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote)
+                            Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.Center) {
+                                Text(track.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    matchingPlaylists.forEach { name ->
+                        Row(
+                            Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(20.dp))
+                            Text(name, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(horizontal = 9.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
@@ -833,41 +966,6 @@ private fun HomeScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano") }
                     QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f)) { onOpenPlaylists(null) }
-                }
-            }
-        }
-        if (query.isNotBlank()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("RESULTADOS DA BUSCA", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    if (matchingTracks.isEmpty() && matchingPlaylists.isEmpty()) {
-                        Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 13.sp)
-                    }
-                    matchingTracks.forEach { track ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
-                                .clickable { onPlay(track) }.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.MusicNote, null, tint = Accent)
-                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" • "), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent)
-                        }
-                    }
-                    matchingPlaylists.forEach { name ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
-                                .clickable { onOpenPlaylists(name) }.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.QueueMusic, null, tint = Accent)
-                            Text(name, color = Color.White, modifier = Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
-                        }
-                    }
                 }
             }
         }
@@ -1169,9 +1267,7 @@ private fun CollectionTrackRow(
             .clickable { onPlay(track) }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
-            Icon(if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
-        }
+        TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -1362,13 +1458,7 @@ private fun FullPlayerScreen(
             )
         }
         Spacer(Modifier.weight(0.6f))
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(28.dp))
-                .background(Color(0xFF202A1B)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.Album, null, tint = Accent, modifier = Modifier.fillMaxSize(0.42f))
-        }
+        TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(28.dp)), Icons.Rounded.Album)
         Spacer(Modifier.weight(0.7f))
         Column(Modifier.fillMaxWidth()) {
             Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1421,7 +1511,7 @@ private fun MiniPlayer(
         Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+        TrackArtwork(track, Modifier.size(38.dp), Icons.Rounded.MusicNote)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
