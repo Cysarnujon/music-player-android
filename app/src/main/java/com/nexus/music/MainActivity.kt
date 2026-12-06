@@ -193,7 +193,9 @@ private fun NexusMusicApp() {
     fun playTrack(track: MusicTrack) {
         currentTrack = track
         player?.let { controller ->
-            controller.setMediaItem(MediaItem.fromUri(track.uri))
+            val queue = tracks.ifEmpty { listOf(track) }
+            val startIndex = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+            controller.setMediaItems(queue.map { MediaItem.fromUri(it.uri) }, startIndex, 0L)
             controller.prepare()
             controller.play()
         }
@@ -463,7 +465,35 @@ private fun audioPermission(): String =
 private fun hasAudioPermission(context: android.content.Context): Boolean =
     ContextCompat.checkSelfPermission(context, audioPermission()) == PackageManager.PERMISSION_GRANTED
 
+private fun loadAudioGenres(context: android.content.Context): Map<Long, String> {
+    val result = mutableMapOf<Long, String>()
+    val genresUri = MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI
+    context.contentResolver.query(
+        genresUri,
+        arrayOf(MediaStore.Audio.Genres._ID, MediaStore.Audio.Genres.NAME),
+        null, null, null
+    )?.use { genres ->
+        val idColumn = genres.getColumnIndexOrThrow(MediaStore.Audio.Genres._ID)
+        val nameColumn = genres.getColumnIndexOrThrow(MediaStore.Audio.Genres.NAME)
+        while (genres.moveToNext()) {
+            val genreId = genres.getLong(idColumn)
+            val genreName = genres.getString(nameColumn) ?: continue
+            val membersUri = MediaStore.Audio.Genres.Members.getContentUri("external", genreId)
+            context.contentResolver.query(
+                membersUri,
+                arrayOf(MediaStore.Audio.Genres.Members.AUDIO_ID),
+                null, null, null
+            )?.use { members ->
+                val audioIdColumn = members.getColumnIndexOrThrow(MediaStore.Audio.Genres.Members.AUDIO_ID)
+                while (members.moveToNext()) result[members.getLong(audioIdColumn)] = genreName
+            }
+        }
+    }
+    return result
+}
+
 private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
+    val genreByAudioId = loadAudioGenres(context)
     val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
     val projection = arrayOf(
         MediaStore.Audio.Media._ID,
@@ -495,7 +525,7 @@ private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
                 artist = cursor.getString(artistColumn)?.takeUnless { it == "<unknown>" } ?: "Artista desconhecido",
                 album = cursor.getString(albumColumn)?.takeUnless { it == "<unknown>" } ?: "Álbum desconhecido",
                 year = cursor.getInt(yearColumn),
-                genre = "Gênero não informado",
+                genre = genreByAudioId[id] ?: "Gênero não informado",
                 folder = cursor.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
                 duration = cursor.getLong(durationColumn),
                 uri = ContentUris.withAppendedId(collection, id)
