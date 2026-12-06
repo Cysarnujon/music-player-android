@@ -166,11 +166,19 @@ private fun NexusMusicApp() {
         libraryLoading = true
         libraryProgress = 0
         try {
-            tracks = withContext(Dispatchers.IO) {
+            val scannedTracks = withContext(Dispatchers.IO) {
                 loadLocalMusic(context) { progress ->
-                    coroutineScope.launch { libraryProgress = progress }
+                    coroutineScope.launch { libraryProgress = (progress * 70 / 100).coerceIn(0, 70) }
                 }
             }
+            // Load genre metadata before the collection cards are marked ready.
+            libraryProgress = 75
+            val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
+            libraryProgress = 90
+            tracks = scannedTracks.map { track ->
+                track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
+            }
+            genresLoaded = true
             libraryProgress = 100
             kotlinx.coroutines.delay(350)
         } finally {
@@ -868,10 +876,10 @@ private fun HomeScreen(
                 it.album.contains(query, ignoreCase = true) ||
                 it.genre.contains(query, ignoreCase = true) ||
                 it.year.toString().contains(query)
-        }.take(8)
+        }
     }
     val matchingPlaylists = remember(playlists, query) {
-        if (query.isBlank()) emptyList() else playlists.keys.filter { it.contains(query, ignoreCase = true) }.take(4)
+        if (query.isBlank()) emptyList() else playlists.keys.filter { it.contains(query, ignoreCase = true) }
     }
     val albumCount = tracks.map { it.album }.filter { it.isNotBlank() }.distinct().size
     val artistCount = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size
