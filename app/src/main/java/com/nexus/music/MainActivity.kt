@@ -344,11 +344,42 @@ private fun LibraryScreen(
     onRequestPermission: () -> Unit,
     onPlay: (MusicTrack) -> Unit
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredTracks = remember(tracks, searchQuery) {
+        if (searchQuery.isBlank()) tracks else tracks.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.artist.contains(searchQuery, ignoreCase = true) ||
+                it.album.contains(searchQuery, ignoreCase = true)
+        }
+    }
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(26.dp))
         Text("Sua biblioteca", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
         Text("${tracks.size} músicas encontradas no dispositivo", color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Buscar música, artista ou álbum", color = Muted) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Muted) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Limpar busca", tint = Muted)
+                    }
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Accent,
+                unfocusedBorderColor = Color(0xFF343A46),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                cursorColor = Accent
+            )
+        )
+        Spacer(Modifier.height(14.dp))
         when {
             !permissionGranted -> Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
@@ -366,8 +397,9 @@ private fun LibraryScreen(
                 Button(onClick = onRequestPermission) { Text("Permitir acesso") }
             }
             tracks.isEmpty() -> Text("Nenhuma música encontrada. Adicione arquivos de áudio ao dispositivo e atualize a biblioteca.", color = Muted, fontSize = 13.sp)
+            filteredTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-                items(tracks, key = { it.id }) { track ->
+                items(filteredTracks, key = { it.id }) { track ->
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
                             .clickable { onPlay(track) }.padding(12.dp),
