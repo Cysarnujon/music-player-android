@@ -85,6 +85,8 @@ private fun NexusMusicApp() {
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
+    var showFullPlayer by remember { mutableStateOf(false) }
+    var playbackPosition by remember { mutableLongStateOf(0L) }
     var permissionGranted by remember {
         mutableStateOf(hasAudioPermission(context))
     }
@@ -110,6 +112,14 @@ private fun NexusMusicApp() {
     LaunchedEffect(Unit) {
         if (permissionGranted) tracks = loadLocalMusic(context)
         else permissionLauncher.launch(audioPermission())
+    }
+
+    LaunchedEffect(player, isPlaying, currentTrack) {
+        val activePlayer = player
+        while (activePlayer != null) {
+            playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
+            kotlinx.coroutines.delay(if (isPlaying) 500L else 1000L)
+        }
     }
 
     DisposableEffect(player) {
@@ -144,7 +154,7 @@ private fun NexusMusicApp() {
         Scaffold(
             containerColor = Background,
             bottomBar = {
-                Column {
+                if (!showFullPlayer) Column {
                     currentTrack?.let { track ->
                         MiniPlayer(
                             track = track,
@@ -155,7 +165,8 @@ private fun NexusMusicApp() {
                             onNext = {
                                 val index = tracks.indexOfFirst { it.id == track.id }
                                 if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
-                            }
+                            },
+                            onOpen = { showFullPlayer = true }
                         )
                     }
                     NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
@@ -185,7 +196,24 @@ private fun NexusMusicApp() {
                 }
             }
         ) { padding ->
-            when (selectedTab) {
+            if (showFullPlayer && currentTrack != null) {
+                FullPlayerScreen(
+                    track = currentTrack!!,
+                    playing = isPlaying,
+                    position = playbackPosition,
+                    onClose = { showFullPlayer = false },
+                    onPlayPause = { if (player?.isPlaying == true) player?.pause() else player?.play() },
+                    onSeek = { position -> player?.seekTo(position); playbackPosition = position },
+                    onPrevious = {
+                        val index = tracks.indexOfFirst { it.id == currentTrack!!.id }
+                        if (index > 0) playTrack(tracks[index - 1])
+                    },
+                    onNext = {
+                        val index = tracks.indexOfFirst { it.id == currentTrack!!.id }
+                        if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
+                    }
+                )
+            } else when (selectedTab) {
                 "Início" -> HomeScreen(
                     modifier = Modifier.padding(padding),
                     trackCount = tracks.size,
@@ -421,9 +449,71 @@ private fun LibraryScreen(
 }
 
 @Composable
-private fun MiniPlayer(track: MusicTrack, playing: Boolean, onPlayPause: () -> Unit, onNext: () -> Unit) {
+private fun FullPlayerScreen(
+    track: MusicTrack,
+    playing: Boolean,
+    position: Long,
+    onClose: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit
+) {
+    val duration = track.duration.coerceAtLeast(1L)
+    Column(
+        Modifier.fillMaxSize().background(Background).padding(horizontal = 24.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, "Fechar player", tint = Color.White) }
+            Spacer(Modifier.weight(1f))
+            Text("TOCANDO AGORA", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Rounded.MoreHoriz, null, tint = Muted)
+        }
+        Spacer(Modifier.weight(0.6f))
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(28.dp))
+                .background(Color(0xFF202A1B)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Album, null, tint = Accent, modifier = Modifier.fillMaxSize(0.42f))
+        }
+        Spacer(Modifier.weight(0.7f))
+        Column(Modifier.fillMaxWidth()) {
+            Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(24.dp))
+        Slider(
+            value = position.coerceIn(0L, duration).toFloat(),
+            onValueChange = { onSeek(it.toLong()) },
+            valueRange = 0f..duration.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF3A414D))
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatDuration(position), color = Muted, fontSize = 11.sp)
+            Text(formatDuration(track.duration), color = Muted, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(22.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onPrevious) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White, modifier = Modifier.size(34.dp)) }
+            IconButton(
+                onClick = onPlayPause,
+                modifier = Modifier.size(68.dp).clip(CircleShape).background(Accent)
+            ) {
+                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproduzir ou pausar", tint = Color(0xFF10130B), modifier = Modifier.size(38.dp))
+            }
+            IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "Próxima", tint = Color.White, modifier = Modifier.size(34.dp)) }
+        }
+        Spacer(Modifier.weight(0.8f))
+    }
+}
+
+@Composable
+private fun MiniPlayer(track: MusicTrack, playing: Boolean, onPlayPause: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFF202630)).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(Icons.Rounded.MusicNote, null, tint = Accent)
