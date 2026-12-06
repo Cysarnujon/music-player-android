@@ -118,21 +118,31 @@ private fun NexusMusicApp() {
     ) { granted ->
         permissionGranted = granted
         permissionDenied = !granted
-        if (granted) coroutineScope.launch { tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) } }
+        if (granted) coroutineScope.launch {
+            tracks = emptyList()
+            genresLoaded = false
+            loadLocalMusicInBatches(context) { batch -> tracks = tracks + batch }
+        }
     }
 
     fun requestAudioPermission() {
         if (hasAudioPermission(context)) {
             permissionGranted = true
-            coroutineScope.launch { tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) } }
+            coroutineScope.launch {
+                tracks = emptyList()
+                genresLoaded = false
+                loadLocalMusicInBatches(context) { batch -> tracks = tracks + batch }
+            }
         } else {
             permissionLauncher.launch(audioPermission())
         }
     }
 
     LaunchedEffect(Unit) {
-        if (permissionGranted) tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
-        else permissionLauncher.launch(audioPermission())
+        if (permissionGranted) {
+            tracks = emptyList()
+            loadLocalMusicInBatches(context) { batch -> tracks = tracks + batch }
+        } else permissionLauncher.launch(audioPermission())
     }
 
     LaunchedEffect(player) {
@@ -514,8 +524,28 @@ private fun loadAudioGenres(context: android.content.Context): Map<Long, String>
     return result
 }
 
-private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
-    val genreByAudioId = loadAudioGenres(context)
+private suspend fun loadLocalMusicInBatches(
+    context: android.content.Context,
+    onBatchLoaded: (List<MusicTrack>) -> Unit
+) {
+    val batchSize = 300
+    var offset = 0
+    while (true) {
+        val batch = withContext(Dispatchers.IO) {
+            loadLocalMusic(context, offset, batchSize)
+        }
+        if (batch.isEmpty()) break
+        onBatchLoaded(batch)
+        offset += batch.size
+        if (batch.size < batchSize) break
+    }
+}
+
+private fun loadLocalMusic(
+    context: android.content.Context,
+    offset: Int = 0,
+    limit: Int = 300
+): List<MusicTrack> {
     val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
     val projection = arrayOf(
         MediaStore.Audio.Media._ID,
@@ -528,28 +558,48 @@ private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
     )
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
     val result = mutableListOf<MusicTrack>()
-    context.contentResolver.query(
-        collection, projection, selection, null,
-        "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-    )?.use { cursor ->
-        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-        val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-        val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-        val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-        val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-        val yearColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-        val dataColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-        while (cursor.moveToNext()) {
-            val id = cursor.getLong(idColumn)
+    val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val queryArgs = Bundle().apply {
+            putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
+            putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, offset)
+            putStringArray(
+                android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                arrayOf(MediaStore.Audio.Media.TITLE)
+            )
+            putInt(
+                android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                android.content.ContentResolver.QUERY_SORT_DIRECTION_ASCENDING
+            )
+        }
+        context.contentResolver.query(collection, projection, queryArgs, null)
+    } else {
+        context.contentResolver.query(
+            collection, projection, selection, null,
+            "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+        )
+    }
+    cursor?.use {
+        val idColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val titleColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+        val artistColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+        val albumColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+        val durationColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+        val yearColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
+        val dataColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+        var skipped = 0
+        while (it.moveToNext()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && skipped++ < offset) continue
+            if (result.size >= limit) break
+            val id = it.getLong(idColumn)
             result += MusicTrack(
                 id = id,
-                title = cursor.getString(titleColumn) ?: "Faixa sem título",
-                artist = cursor.getString(artistColumn)?.takeUnless { it == "<unknown>" } ?: "Artista desconhecido",
-                album = cursor.getString(albumColumn)?.takeUnless { it == "<unknown>" } ?: "Álbum desconhecido",
-                year = cursor.getInt(yearColumn),
+                title = it.getString(titleColumn) ?: "Faixa sem título",
+                artist = it.getString(artistColumn)?.takeUnless { value -> value == "<unknown>" } ?: "Artista desconhecido",
+                album = it.getString(albumColumn)?.takeUnless { value -> value == "<unknown>" } ?: "Álbum desconhecido",
+                year = it.getInt(yearColumn),
                 genre = "Gênero não informado",
-                folder = cursor.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
-                duration = cursor.getLong(durationColumn),
+                folder = it.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
+                duration = it.getLong(durationColumn),
                 uri = ContentUris.withAppendedId(collection, id)
             )
         }
