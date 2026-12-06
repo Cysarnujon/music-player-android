@@ -134,11 +134,13 @@ private fun NexusMusicApp() {
         else permissionLauncher.launch(audioPermission())
     }
 
-    LaunchedEffect(player, isPlaying, currentTrack) {
+    LaunchedEffect(player) {
         val activePlayer = player
         while (activePlayer != null) {
-            playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
-            kotlinx.coroutines.delay(if (isPlaying) 500L else 1000L)
+            if (activePlayer.isPlaying) {
+                playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
+            }
+            kotlinx.coroutines.delay(if (activePlayer.isPlaying) 500L else 1000L)
         }
     }
 
@@ -642,14 +644,30 @@ private fun LibraryScreen(
     var searchQuery by remember { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Músicas") }
     val categories = listOf("Músicas", "Álbuns", "Artistas", "Pastas", "Gêneros", "Ano", "Fila", "Playlists", "Equalizador")
-    val filteredTracks = remember(tracks, searchQuery) {
-        if (searchQuery.isBlank()) tracks else tracks.filter {
-            it.title.contains(searchQuery, ignoreCase = true) ||
-                it.artist.contains(searchQuery, ignoreCase = true) ||
-                it.album.contains(searchQuery, ignoreCase = true) ||
-                it.folder.contains(searchQuery, ignoreCase = true) ||
-                it.genre.contains(searchQuery, ignoreCase = true) ||
-                it.year.toString().contains(searchQuery)
+    var filteredTracks by remember { mutableStateOf(tracks) }
+    LaunchedEffect(tracks, searchQuery) {
+        kotlinx.coroutines.delay(120L)
+        val query = searchQuery.trim()
+        filteredTracks = withContext(Dispatchers.Default) {
+            if (query.isBlank()) tracks else tracks.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.artist.contains(query, ignoreCase = true) ||
+                    it.album.contains(query, ignoreCase = true) ||
+                    it.folder.contains(query, ignoreCase = true) ||
+                    it.genre.contains(query, ignoreCase = true) ||
+                    it.year.toString().contains(query)
+            }
+        }
+    }
+    val groupedTracks = remember(category, filteredTracks) {
+        when (category) {
+            "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
+            "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
+            "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
+            "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
+            "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
+                .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
+            else -> emptyMap()
         }
     }
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
@@ -705,14 +723,7 @@ private fun LibraryScreen(
             tracks.isEmpty() -> Text("Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.", color = Muted, fontSize = 13.sp)
             filteredTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
             else -> {
-                val grouped = when (category) {
-                    "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
-                    "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
-                    "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
-                    "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
-                    "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }.toSortedMap(compareByDescending { it })
-                    else -> emptyMap()
-                }
+                val grouped = groupedTracks
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                     if (category in listOf("Álbuns", "Artistas", "Pastas", "Gêneros", "Ano")) {
                         grouped.forEach { (groupName, groupTracks) ->
