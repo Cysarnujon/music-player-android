@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,26 +72,26 @@ fun MetadataEditorScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var fileName by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
-    var artist by remember { mutableStateOf("") }
-    var album by remember { mutableStateOf("") }
-    var genre by remember { mutableStateOf("") }
-    var year by remember { mutableStateOf("") }
-    var albumArtist by remember { mutableStateOf("") }
-    var composer by remember { mutableStateOf("") }
-    var track by remember { mutableStateOf("") }
-    var trackTotal by remember { mutableStateOf("") }
-    var discNumber by remember { mutableStateOf("") }
-    var discTotal by remember { mutableStateOf("") }
-    var lyrics by remember { mutableStateOf("") }
-    var comment by remember { mutableStateOf("") }
+    var selectedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var fileName by rememberSaveable { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var artist by rememberSaveable { mutableStateOf("") }
+    var album by rememberSaveable { mutableStateOf("") }
+    var genre by rememberSaveable { mutableStateOf("") }
+    var year by rememberSaveable { mutableStateOf("") }
+    var albumArtist by rememberSaveable { mutableStateOf("") }
+    var composer by rememberSaveable { mutableStateOf("") }
+    var track by rememberSaveable { mutableStateOf("") }
+    var trackTotal by rememberSaveable { mutableStateOf("") }
+    var discNumber by rememberSaveable { mutableStateOf("") }
+    var discTotal by rememberSaveable { mutableStateOf("") }
+    var lyrics by rememberSaveable { mutableStateOf("") }
+    var comment by rememberSaveable { mutableStateOf("") }
     var cover by remember { mutableStateOf<Bitmap?>(null) }
-    var coverChanged by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Selecione um arquivo MP3 para começar.") }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var coverChanged by rememberSaveable { mutableStateOf(false) }
+    var busy by rememberSaveable { mutableStateOf(false) }
+    var status by rememberSaveable { mutableStateOf("Selecione um arquivo MP3 para começar.") }
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
     val secrets = remember { AcoustIdSecretsStore(context) }
     var appKey by remember { mutableStateOf(secrets.read("client")) }
     var userKey by remember { mutableStateOf(secrets.read("user")) }
