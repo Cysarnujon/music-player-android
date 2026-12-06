@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +91,11 @@ fun MetadataEditorScreen(
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Selecione um arquivo MP3 para começar.") }
     var menuExpanded by remember { mutableStateOf(false) }
+    val secrets = remember { AcoustIdSecretsStore(context) }
+    var appKey by remember { mutableStateOf(secrets.read("client")) }
+    var userKey by remember { mutableStateOf(secrets.read("user")) }
+    var recognition by remember { mutableStateOf<MusicRecognitionSuggestion?>(null) }
+    var chosenFields by remember { mutableStateOf(setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -103,8 +110,43 @@ fun MetadataEditorScreen(
         }
     }
 
+    fun identifyMusic() {
+        val uri = selectedUri ?: return
+        if (appKey.isBlank()) { status = "Informe a chave de aplicação do AcoustID."; return }
+        busy = true
+        recognition = null
+        status = "Analisando o áudio..."
+        scope.launch {
+            runCatching { MusicRecognitionService.identify(context, uri, appKey.trim(), userKey.trim()) }
+                .onSuccess {
+                    recognition = it
+                    chosenFields = setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")
+                    status = "Música identificada. Confira os campos sugeridos."
+                }
+                .onFailure { status = "Falha na identificação: ${it.message ?: "erro desconhecido"}" }
+            busy = false
+        }
+    }
+
+    fun applyRecognition() {
+        val found = recognition ?: return
+        if ("title" in chosenFields && found.title.isNotBlank()) title = found.title
+        if ("artist" in chosenFields && found.artist.isNotBlank()) artist = found.artist
+        if ("album" in chosenFields && found.album.isNotBlank()) album = found.album
+        if ("year" in chosenFields && found.year.isNotBlank()) year = found.year
+        if ("genre" in chosenFields && found.genre.isNotBlank()) genre = found.genre
+        if ("albumArtist" in chosenFields && found.albumArtist.isNotBlank()) albumArtist = found.albumArtist
+        if ("composer" in chosenFields && found.composer.isNotBlank()) composer = found.composer
+        if ("track" in chosenFields && found.track.isNotBlank()) track = found.track
+        if ("trackTotal" in chosenFields && found.trackTotal.isNotBlank()) trackTotal = found.trackTotal
+        if ("cover" in chosenFields && found.cover != null) { cover = found.cover; coverChanged = true }
+        recognition = null
+        status = "Sugestões aplicadas. Revise e toque em Salvar metadados."
+    }
+
     fun loadUri(uri: Uri) {
             selectedUri = uri
+            recognition = null
             busy = true
             status = "Lendo arquivo..."
             scope.launch {
@@ -250,6 +292,7 @@ fun MetadataEditorScreen(
                             menuExpanded = false
                             if (!busy) {
                                 selectedUri = null
+                                recognition = null
                                 fileName = ""
                                 title = ""; artist = ""; album = ""; genre = ""; year = ""
                                 albumArtist = ""; composer = ""; track = ""; trackTotal = ""
@@ -274,6 +317,57 @@ fun MetadataEditorScreen(
             }
         }
         if (selectedUri != null) {
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Identificação musical", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
+                Text("O áudio é analisado no aparelho; somente a impressão digital é consultada online.", color = Color(0xFF9298A5), fontSize = 12.sp)
+                OutlinedTextField(value = appKey, onValueChange = { appKey = it; secrets.write("client", it) },
+                    label = { Text("Chave de aplicação AcoustID") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = userKey, onValueChange = { userKey = it; secrets.write("user", it) },
+                    label = { Text("Chave pessoal AcoustID") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Text("A chave pessoal será obrigatória a partir de 01/01/2027.", color = Color(0xFF9298A5), fontSize = 11.sp)
+                Button(onClick = ::identifyMusic, enabled = !busy && appKey.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Text("Identificar e sugerir metadados")
+                }
+            }
+            recognition?.let { found ->
+                val fields = listOf(
+                    "title" to ("Título" to found.title), "artist" to ("Artista" to found.artist),
+                    "album" to ("Álbum" to found.album), "year" to ("Ano" to found.year),
+                    "genre" to ("Gênero" to found.genre), "albumArtist" to ("Artista do álbum" to found.albumArtist),
+                    "composer" to ("Compositor" to found.composer), "track" to ("Número da faixa" to found.track),
+                    "trackTotal" to ("Total de faixas" to found.trackTotal)
+                )
+                Column(Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Correspondência: ${(found.score * 100).toInt()}%", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
+                    fields.forEach { (key, pair) ->
+                        if (pair.second.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = key in chosenFields, onCheckedChange = { checked ->
+                                chosenFields = if (checked) chosenFields + key else chosenFields - key
+                            })
+                            Column(Modifier.weight(1f)) {
+                                Text(pair.first, color = Color(0xFF9298A5), fontSize = 11.sp)
+                                Text(pair.second, color = Color.White, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    if (found.cover != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = "cover" in chosenFields, onCheckedChange = { checked ->
+                            chosenFields = if (checked) chosenFields + "cover" else chosenFields - "cover"
+                        })
+                        Text("Aplicar capa encontrada", color = Color.White, fontSize = 13.sp)
+                    }
+                    Button(onClick = ::applyRecognition, enabled = chosenFields.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                        Text("Aplicar campos selecionados")
+                    }
+                }
+            }
+
             Column(
                 Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
