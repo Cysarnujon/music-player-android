@@ -215,8 +215,27 @@ private fun NexusMusicApp() {
     }
 
     LaunchedEffect(player) {
-        val activePlayer = player
-        while (activePlayer != null) {
+        val activePlayer = player ?: return@LaunchedEffect
+
+        // A user can select a track before MediaController finishes connecting.
+        // In that case startQueueTrack updates the selected queue but cannot send
+        // it to Media3. Resume that pending request as soon as the controller exists.
+        if (activePlayer.mediaItemCount == 0 && queueTracks.isNotEmpty() && currentTrack != null) {
+            val pendingIndex = queueTracks.indexOfFirst { it.id == currentTrack?.id }
+            if (pendingIndex >= 0) {
+                val pendingItems = queueTracks.map { track ->
+                    MediaItem.Builder()
+                        .setUri(track.uri)
+                        .setMediaId(track.id.toString())
+                        .build()
+                }
+                activePlayer.setMediaItems(pendingItems, pendingIndex, playbackPosition.coerceAtLeast(0L))
+                activePlayer.prepare()
+                activePlayer.play()
+            }
+        }
+
+        while (true) {
             if (activePlayer.isPlaying) {
                 playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
             }
