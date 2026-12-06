@@ -725,25 +725,32 @@ private fun LibraryScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Músicas") }
-    LaunchedEffect(requestedCategory) { category = requestedCategory }
-    var visibleTrackCount by remember(category, searchQuery) { mutableIntStateOf(100) }
+    var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(requestedCategory) {
+        category = requestedCategory
+        selectedGroup = null
+    }
+    val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano")
+    var visibleTrackCount by remember(category, searchQuery, selectedGroup) { mutableIntStateOf(100) }
     val libraryListState = rememberLazyListState()
 
-    LaunchedEffect(category, searchQuery) {
+    LaunchedEffect(category, searchQuery, selectedGroup) {
         visibleTrackCount = 100
         libraryListState.scrollToItem(0)
     }
-    var filteredTracks by remember { mutableStateOf(tracks) }
-    val displayTracks = if (category == "Fila") queueTracks.filter { t -> searchQuery.isBlank() || t.title.contains(searchQuery, true) || t.artist.contains(searchQuery, true) || t.album.contains(searchQuery, true) } else filteredTracks
-    LaunchedEffect(libraryListState, visibleTrackCount, displayTracks.size) {
-        snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { lastVisibleIndex ->
-                if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < displayTracks.size) {
-                    visibleTrackCount = (visibleTrackCount + 100).coerceAtMost(displayTracks.size)
-                }
-            }
+
+    BackHandler(enabled = selectedGroup != null) {
+        selectedGroup = null
     }
-    val categories = listOf("Músicas", "Álbuns", "Artistas", "Pastas", "Gêneros", "Ano", "Fila", "Equalizador")
+
+    var filteredTracks by remember { mutableStateOf(tracks) }
+    val displayTracks = if (category == "Fila") {
+        queueTracks.filter { t ->
+            searchQuery.isBlank() || t.title.contains(searchQuery, true) ||
+                t.artist.contains(searchQuery, true) || t.album.contains(searchQuery, true)
+        }
+    } else filteredTracks
+
     LaunchedEffect(tracks, searchQuery) {
         kotlinx.coroutines.delay(120L)
         val query = searchQuery.trim()
@@ -752,19 +759,18 @@ private fun LibraryScreen(
                 it.title.contains(query, ignoreCase = true) ||
                     it.artist.contains(query, ignoreCase = true) ||
                     it.album.contains(query, ignoreCase = true) ||
-                    it.folder.contains(query, ignoreCase = true) ||
                     it.genre.contains(query, ignoreCase = true) ||
                     it.year.toString().contains(query)
             }
         }
     }
+
     var groupedTracks by remember { mutableStateOf<Map<String, List<MusicTrack>>>(emptyMap()) }
     LaunchedEffect(category, filteredTracks) {
         groupedTracks = withContext(Dispatchers.Default) {
             when (category) {
                 "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
                 "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
-                "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
                 "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
                 "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
                     .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
@@ -772,6 +778,26 @@ private fun LibraryScreen(
             }
         }
     }
+
+    val groupNames = groupedTracks.keys.toList()
+    val selectedGroupTracks = selectedGroup?.let { groupedTracks[it].orEmpty() }.orEmpty()
+    val itemCount = when {
+        category in groupCategories && selectedGroup == null -> groupNames.size
+        category in groupCategories -> selectedGroupTracks.size
+        else -> displayTracks.size
+    }
+
+    LaunchedEffect(libraryListState, visibleTrackCount, itemCount) {
+        snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisibleIndex ->
+                if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < itemCount) {
+                    visibleTrackCount = (visibleTrackCount + 100).coerceAtMost(itemCount)
+                }
+            }
+    }
+
+    val categories = listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Fila", "Equalizador")
+
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -785,10 +811,17 @@ private fun LibraryScreen(
         OutlinedTextField(
             value = searchQuery, onValueChange = { searchQuery = it },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
-            placeholder = { Text("Buscar música, artista, álbum ou pasta", color = Muted) },
+            placeholder = { Text("Buscar música, artista, álbum ou gênero", color = Muted) },
             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
-            trailingIcon = { if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Close, "Limpar", tint = Muted) } },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF343A46), focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent)
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) {
+                    Icon(Icons.Rounded.Close, "Limpar", tint = Muted)
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF343A46),
+                focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent
+            )
         )
         Spacer(Modifier.height(10.dp))
         androidx.compose.foundation.lazy.LazyRow(
@@ -800,10 +833,15 @@ private fun LibraryScreen(
                     selected = category == item,
                     onClick = {
                         category = item
+                        selectedGroup = null
                         if (item == "Gêneros") onLoadGenres()
                     },
                     label = { Text(item, fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF293322), selectedLabelColor = Accent, labelColor = Muted)
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(0xFF293322),
+                        selectedLabelColor = Accent,
+                        labelColor = Muted
+                    )
                 )
             }
         }
@@ -817,50 +855,103 @@ private fun LibraryScreen(
                 Icon(Icons.Rounded.FolderOpen, null, tint = Accent, modifier = Modifier.size(36.dp))
                 Spacer(Modifier.height(12.dp))
                 Text("Permita o acesso às músicas", color = Color.White, fontWeight = FontWeight.Bold)
-                Text(if (permissionDenied) "Sem essa permissão, o Nexus Music não consegue listar seus arquivos." else "O aplicativo precisa acessar seus arquivos de áudio.", color = Muted, fontSize = 12.sp)
+                Text(
+                    if (permissionDenied) "Sem essa permissão, o Nexus Music não consegue listar seus arquivos."
+                    else "O aplicativo precisa acessar seus arquivos de áudio.",
+                    color = Muted, fontSize = 12.sp
+                )
                 Spacer(Modifier.height(12.dp))
                 Button(onClick = onRequestPermission) { Text("Permitir acesso") }
             }
-            (if (category == "Fila") queueTracks.isEmpty() else tracks.isEmpty()) -> Text(if (category == "Fila") "A fila está vazia. Toque em uma música para iniciar a reprodução." else "Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.", color = Muted, fontSize = 13.sp)
-            displayTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
+            category == "Fila" && queueTracks.isEmpty() -> Text(
+                "A fila está vazia. Toque em uma música para iniciar a reprodução.",
+                color = Muted, fontSize = 13.sp
+            )
+            tracks.isEmpty() -> Text(
+                "Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.",
+                color = Muted, fontSize = 13.sp
+            )
+            itemCount == 0 -> Text(
+                if (searchQuery.isNotBlank()) "Nenhum resultado para essa busca."
+                else if (selectedGroup != null) "Nenhuma música encontrada neste item."
+                else "Nenhum item encontrado nesta categoria.",
+                color = Muted, fontSize = 13.sp
+            )
             else -> {
-                val grouped = groupedTracks
                 LazyColumn(
                     state = libraryListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 18.dp)
                 ) {
-                    if (category in listOf("Álbuns", "Artistas", "Pastas", "Gêneros", "Ano")) {
-                        var remaining = visibleTrackCount
-                        grouped.forEach { (groupName, groupTracks) ->
-                            val pageTracks = groupTracks.take(remaining)
-                            if (pageTracks.isNotEmpty()) {
-                                item(key = "header_$groupName") {
-                                    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(groupName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                            Text("${groupTracks.size} faixas", color = Muted, fontSize = 11.sp)
-                                        }
-                                        if (category == "Álbuns" || category == "Artistas") Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
-                                    }
+                    if (category in groupCategories && selectedGroup == null) {
+                        items(groupNames.take(visibleTrackCount), key = { "group_${category}_$it" }, contentType = { "library_group" }) { name ->
+                            val count = groupedTracks[name]?.size ?: 0
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SurfaceDark)
+                                    .clickable { selectedGroup = name }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF293322)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
                                 }
-                                items(pageTracks, key = { "$groupName-${it.id}" }, contentType = { "track" }) { track ->
-                                    LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    Text(name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (count == 1) "1 música" else "$count músicas",
+                                        color = Muted, fontSize = 11.sp
+                                    )
                                 }
-                                remaining -= pageTracks.size
+                                Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
                             }
                         }
                     } else {
-                        items(displayTracks.take(visibleTrackCount), key = { it.id }, contentType = { "track" }) { track ->
-                            LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                        if (category in groupCategories && selectedGroup != null) {
+                            item(key = "group_detail_header") {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = { selectedGroup = null }) {
+                                        Icon(Icons.Rounded.ArrowBack, "Voltar à lista", tint = Accent)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(selectedGroup ?: "", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                        Text(
+                                            if (selectedGroupTracks.size == 1) "1 música" else "${selectedGroupTracks.size} músicas",
+                                            color = Muted, fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                            items(
+                                selectedGroupTracks.take(visibleTrackCount),
+                                key = { "detail_${selectedGroup}_${it.id}" },
+                                contentType = { "track" }
+                            ) { track ->
+                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                            }
+                        } else {
+                            items(
+                                displayTracks.take(visibleTrackCount),
+                                key = { "track_${it.id}" },
+                                contentType = { "track" }
+                            ) { track ->
+                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                            }
                         }
                     }
-                    if (visibleTrackCount < displayTracks.size) {
+                    if (visibleTrackCount < itemCount) {
                         item(key = "load_more_indicator") {
                             Text(
-                                "Carregando mais músicas…",
-                                color = Muted,
-                                fontSize = 11.sp,
+                                if (category in groupCategories && selectedGroup == null) "Carregando mais itens…"
+                                else "Carregando mais músicas…",
+                                color = Muted, fontSize = 11.sp,
                                 modifier = Modifier.fillMaxWidth().padding(12.dp)
                             )
                         }
