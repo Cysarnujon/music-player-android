@@ -404,6 +404,20 @@ private fun PlaylistScreen(
     val isFavorites = openedPlaylist == "♥ Favoritas"
     val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
     val selectedTracks = tracks.filter { it.id in selectedIds }
+    var visiblePlaylistTracks by remember(openedPlaylist) { mutableIntStateOf(100) }
+    val playlistListState = rememberLazyListState()
+    LaunchedEffect(openedPlaylist) {
+        visiblePlaylistTracks = 100
+        playlistListState.scrollToItem(0)
+    }
+    LaunchedEffect(playlistListState, visiblePlaylistTracks, selectedTracks.size) {
+        snapshotFlow { playlistListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisibleIndex ->
+                if (lastVisibleIndex >= visiblePlaylistTracks - 20 && visiblePlaylistTracks < selectedTracks.size) {
+                    visiblePlaylistTracks = (visiblePlaylistTracks + 100).coerceAtMost(selectedTracks.size)
+                }
+            }
+    }
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(24.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -436,8 +450,11 @@ private fun PlaylistScreen(
         } else if (selectedTracks.isEmpty()) {
             Text("Esta playlist ainda não tem músicas. Abra a Biblioteca e use o botão de adicionar em uma faixa.", color = Muted, fontSize = 13.sp)
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(selectedTracks, key = { it.id }) { track ->
+            LazyColumn(
+                state = playlistListState,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(selectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).clickable { onPlay(track) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -451,6 +468,16 @@ private fun PlaylistScreen(
                                 if (isFavorites) add("Remover dos favoritos" to { onToggleFavorite(track) })
                                 else add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
                             }
+                        )
+                    }
+                }
+                if (visiblePlaylistTracks < selectedTracks.size) {
+                    item(key = "playlist_load_more") {
+                        Text(
+                            "Carregando mais músicas…",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.fillMaxWidth().padding(12.dp)
                         )
                     }
                 }
@@ -955,7 +982,10 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(14.dp))
         Text("Predefinições", color = Color.White, fontWeight = FontWeight.SemiBold)
-        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            flingBehavior = rememberFastHorizontalFling()
+        ) {
             items(presets) { preset ->
                 AssistChip(onClick = {
                     val values = when (preset) {
