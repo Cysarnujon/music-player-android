@@ -14,6 +14,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.rememberSplineBasedDecay
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.snapshotFlow
+import kotlin.math.abs
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -698,6 +707,26 @@ private fun QuickCard(
 }
 
 @Composable
+private fun rememberFastHorizontalFling(): FlingBehavior {
+    val decay = rememberSplineBasedDecay<Float>()
+    return remember(decay) {
+        object : FlingBehavior {
+            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                var previousValue = 0f
+                AnimationState(initialValue = 0f, initialVelocity = initialVelocity * 1.4f)
+                    .animateDecay(decay) {
+                        val delta = value - previousValue
+                        val consumed = scrollBy(delta)
+                        previousValue = value
+                        if (abs(delta - consumed) > 0.5f) cancelAnimation()
+                    }
+                return 0f
+            }
+        }
+    }
+}
+
+@Composable
 private fun LibraryScreen(
     modifier: Modifier,
     tracks: List<MusicTrack>,
@@ -713,6 +742,22 @@ private fun LibraryScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Músicas") }
+    var visibleTrackCount by remember(category, searchQuery) { mutableIntStateOf(100) }
+    val libraryListState = rememberLazyListState()
+    val fastHorizontalFling = rememberFastHorizontalFling()
+
+    LaunchedEffect(category, searchQuery) {
+        visibleTrackCount = 100
+        libraryListState.scrollToItem(0)
+    }
+    LaunchedEffect(libraryListState, visibleTrackCount, filteredTracks.size) {
+        snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisibleIndex ->
+                if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < filteredTracks.size) {
+                    visibleTrackCount = (visibleTrackCount + 100).coerceAtMost(filteredTracks.size)
+                }
+            }
+    }
     val categories = listOf("Músicas", "Álbuns", "Artistas", "Pastas", "Gêneros", "Ano", "Fila", "Playlists", "Equalizador")
     var filteredTracks by remember { mutableStateOf(tracks) }
     LaunchedEffect(tracks, searchQuery) {
@@ -762,7 +807,11 @@ private fun LibraryScreen(
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF343A46), focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent)
         )
         Spacer(Modifier.height(10.dp))
-        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            flingBehavior = fastHorizontalFling
+        ) {
             items(categories) { item ->
                 FilterChip(
                     selected = category == item,
@@ -798,26 +847,44 @@ private fun LibraryScreen(
             filteredTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
             else -> {
                 val grouped = groupedTracks
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                LazyColumn(
+                    state = libraryListState,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp)
+                ) {
                     if (category in listOf("Álbuns", "Artistas", "Pastas", "Gêneros", "Ano")) {
+                        var remaining = visibleTrackCount
                         grouped.forEach { (groupName, groupTracks) ->
-                            item(key = "header_$groupName") {
-                                Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(groupName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                        Text("${groupTracks.size} faixas", color = Muted, fontSize = 11.sp)
+                            val pageTracks = groupTracks.take(remaining)
+                            if (pageTracks.isNotEmpty()) {
+                                item(key = "header_$groupName") {
+                                    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(groupName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                            Text("${groupTracks.size} faixas", color = Muted, fontSize = 11.sp)
+                                        }
+                                        if (category == "Álbuns" || category == "Artistas") Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
                                     }
-                                    if (category == "Álbuns" || category == "Artistas") Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
                                 }
-                            }
-                            items(groupTracks, key = { "$groupName-${it.id}" }) { track ->
-                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                                items(pageTracks, key = { "$groupName-${it.id}" }) { track ->
+                                    LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                                }
+                                remaining -= pageTracks.size
                             }
                         }
                     } else {
-                        val displayTracks = if (category == "Fila") filteredTracks else filteredTracks
-                        items(displayTracks, key = { it.id }) { track ->
+                        items(filteredTracks.take(visibleTrackCount), key = { it.id }) { track ->
                             LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                        }
+                    }
+                    if (visibleTrackCount < filteredTracks.size) {
+                        item(key = "load_more_indicator") {
+                            Text(
+                                "Carregando mais músicas…",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.fillMaxWidth().padding(12.dp)
+                            )
                         }
                     }
                 }
