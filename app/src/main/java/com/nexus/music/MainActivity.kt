@@ -1,12 +1,21 @@
 package com.nexus.music
 
+import android.Manifest
+import android.content.ContentUris
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,14 +26,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 
 private val Background = Color(0xFF0B0D12)
 private val SurfaceDark = Color(0xFF171A22)
 private val Accent = Color(0xFFB6F36B)
 private val Muted = Color(0xFF9298A5)
+
+data class MusicTrack(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val duration: Long,
+    val uri: Uri
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,47 +59,181 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun NexusMusicApp() {
+    val context = LocalContext.current
+    val player = remember {
+        ExoPlayer.Builder(context).build()
+    }
     var selectedTab by remember { mutableStateOf("Início") }
+    var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
+    var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var permissionGranted by remember {
+        mutableStateOf(hasAudioPermission(context))
+    }
+    var permissionDenied by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permissionGranted = granted
+        permissionDenied = !granted
+        if (granted) tracks = loadLocalMusic(context)
+    }
+
+    fun requestAudioPermission() {
+        if (hasAudioPermission(context)) {
+            permissionGranted = true
+            tracks = loadLocalMusic(context)
+        } else {
+            permissionLauncher.launch(audioPermission())
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (permissionGranted) tracks = loadLocalMusic(context)
+        else permissionLauncher.launch(audioPermission())
+    }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    fun playTrack(track: MusicTrack) {
+        currentTrack = track
+        player.setMediaItem(MediaItem.fromUri(track.uri))
+        player.prepare()
+        player.play()
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(
         background = Background, surface = SurfaceDark, primary = Accent,
         onPrimary = Color(0xFF10130B), onBackground = Color.White,
         onSurface = Color.White
     )) {
-        Scaffold(containerColor = Background, bottomBar = {
-            NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
-                listOf("Início", "Biblioteca", "Playlists", "Editor").forEach { tab ->
-                    val icon = when (tab) {
-                        "Início" -> Icons.Rounded.Home
-                        "Biblioteca" -> Icons.Rounded.LibraryMusic
-                        "Playlists" -> Icons.Rounded.QueueMusic
-                        else -> Icons.Rounded.Edit
-                    }
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        icon = { Icon(icon, contentDescription = tab) },
-                        label = { Text(tab, fontSize = 10.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Accent, selectedTextColor = Accent,
-                            indicatorColor = Color(0xFF293322), unselectedIconColor = Muted,
-                            unselectedTextColor = Muted
+        Scaffold(
+            containerColor = Background,
+            bottomBar = {
+                Column {
+                    currentTrack?.let { track ->
+                        MiniPlayer(
+                            track = track,
+                            playing = isPlaying,
+                            onPlayPause = {
+                                if (player.isPlaying) player.pause() else player.play()
+                            },
+                            onNext = {
+                                val index = tracks.indexOfFirst { it.id == track.id }
+                                if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
+                            }
                         )
-                    )
+                    }
+                    NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
+                        listOf("Início", "Biblioteca", "Playlists", "Editor").forEach { tab ->
+                            val icon = when (tab) {
+                                "Início" -> Icons.Rounded.Home
+                                "Biblioteca" -> Icons.Rounded.LibraryMusic
+                                "Playlists" -> Icons.Rounded.QueueMusic
+                                else -> Icons.Rounded.Edit
+                            }
+                            NavigationBarItem(
+                                selected = selectedTab == tab,
+                                onClick = {
+                                    selectedTab = tab
+                                    if (tab == "Biblioteca" && !permissionGranted) requestAudioPermission()
+                                },
+                                icon = { Icon(icon, contentDescription = tab) },
+                                label = { Text(tab, fontSize = 10.sp) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Accent, selectedTextColor = Accent,
+                                    indicatorColor = Color(0xFF293322), unselectedIconColor = Muted,
+                                    unselectedTextColor = Muted
+                                )
+                            )
+                        }
+                    }
                 }
             }
-        }) { padding ->
+        ) { padding ->
             when (selectedTab) {
-                "Início" -> HomeScreen(Modifier.padding(padding))
-                "Biblioteca" -> EmptySection("Sua biblioteca", "Suas músicas locais aparecerão aqui.")
-                "Playlists" -> EmptySection("Playlists", "Organize suas músicas do seu jeito.")
-                else -> EmptySection("Editor de metadados", "Edite título, artista, álbum, gênero, ano e capas.")
+                "Início" -> HomeScreen(
+                    modifier = Modifier.padding(padding),
+                    trackCount = tracks.size,
+                    currentTrack = currentTrack,
+                    onOpenLibrary = { selectedTab = "Biblioteca"; if (!permissionGranted) requestAudioPermission() }
+                )
+                "Biblioteca" -> LibraryScreen(
+                    modifier = Modifier.padding(padding),
+                    tracks = tracks,
+                    permissionGranted = permissionGranted,
+                    permissionDenied = permissionDenied,
+                    onRequestPermission = ::requestAudioPermission,
+                    onPlay = ::playTrack
+                )
+                "Playlists" -> EmptySection("Playlists", "Em desenvolvimento: crie e organize suas listas.")
+                else -> EmptySection("Editor de metadados", "Em desenvolvimento: edição de título, artista, álbum, gênero, ano e capas.")
             }
         }
     }
 }
 
+private fun audioPermission(): String =
+    if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+    else Manifest.permission.READ_EXTERNAL_STORAGE
+
+private fun hasAudioPermission(context: android.content.Context): Boolean =
+    ContextCompat.checkSelfPermission(context, audioPermission()) == PackageManager.PERMISSION_GRANTED
+
+private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
+    val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val projection = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.TITLE,
+        MediaStore.Audio.Media.ARTIST,
+        MediaStore.Audio.Media.ALBUM,
+        MediaStore.Audio.Media.DURATION
+    )
+    val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+    val result = mutableListOf<MusicTrack>()
+    context.contentResolver.query(
+        collection, projection, selection, null,
+        "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+    )?.use { cursor ->
+        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+        val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+        val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+        val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+        while (cursor.moveToNext()) {
+            val id = cursor.getLong(idColumn)
+            result += MusicTrack(
+                id = id,
+                title = cursor.getString(titleColumn) ?: "Faixa sem título",
+                artist = cursor.getString(artistColumn)?.takeUnless { it == "<unknown>" } ?: "Artista desconhecido",
+                album = cursor.getString(albumColumn)?.takeUnless { it == "<unknown>" } ?: "Álbum desconhecido",
+                duration = cursor.getLong(durationColumn),
+                uri = ContentUris.withAppendedId(collection, id)
+            )
+        }
+    }
+    return result
+}
+
 @Composable
-private fun HomeScreen(modifier: Modifier = Modifier) {
+private fun HomeScreen(
+    modifier: Modifier = Modifier,
+    trackCount: Int,
+    currentTrack: MusicTrack?,
+    onOpenLibrary: () -> Unit
+) {
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 28.dp),
@@ -94,27 +252,29 @@ private fun HomeScreen(modifier: Modifier = Modifier) {
         }
         item {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(15.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark)
+                    .clickable(onClick = onOpenLibrary).padding(15.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Rounded.Search, null, tint = Muted)
                 Spacer(Modifier.width(10.dp))
-                Text("Buscar músicas, artistas e álbuns", color = Muted, fontSize = 13.sp)
+                Text("Abrir sua biblioteca musical", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.weight(1f))
+                Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("SEU SOM, DO SEU JEITO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Músicas", Icons.Rounded.MusicNote, Modifier.weight(1f))
-                    QuickCard("Álbuns", Icons.Rounded.Album, Modifier.weight(1f))
-                    QuickCard("Artistas", Icons.Rounded.Person, Modifier.weight(1f))
+                    QuickCard("Músicas", Icons.Rounded.MusicNote, "$trackCount faixas", Modifier.weight(1f), onOpenLibrary)
+                    QuickCard("Álbuns", Icons.Rounded.Album, "Biblioteca", Modifier.weight(1f), onOpenLibrary)
                 }
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("TOCADO RECENTEMENTE", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("TOCANDO AGORA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SurfaceDark).padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -123,35 +283,112 @@ private fun HomeScreen(modifier: Modifier = Modifier) {
                         Icon(Icons.Rounded.GraphicEq, null, tint = Accent, modifier = Modifier.size(30.dp))
                     }
                     Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                        Text("Nada tocando ainda", color = Color.White, fontWeight = FontWeight.SemiBold)
-                        Text("Escolha uma música da biblioteca", color = Muted, fontSize = 12.sp)
+                        Text(currentTrack?.title ?: "Nada tocando ainda", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(currentTrack?.artist ?: "Escolha uma música da biblioteca", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Icon(Icons.Rounded.PlayCircle, null, tint = Accent, modifier = Modifier.size(32.dp))
                 }
             }
         }
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Nexus Music", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("Sua música, em um só lugar.", color = Muted, fontSize = 12.sp)
+            Text("Nexus Music • Sua música, em um só lugar.", color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun QuickCard(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    detail: String,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(SurfaceDark).clickable(onClick = onClick).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(icon, null, tint = Accent, modifier = Modifier.size(23.dp))
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(detail, color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun LibraryScreen(
+    modifier: Modifier,
+    tracks: List<MusicTrack>,
+    permissionGranted: Boolean,
+    permissionDenied: Boolean,
+    onRequestPermission: () -> Unit,
+    onPlay: (MusicTrack) -> Unit
+) {
+    Column(modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(26.dp))
+        Text("Sua biblioteca", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Text("${tracks.size} músicas encontradas no dispositivo", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(18.dp))
+        when {
+            !permissionGranted -> Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Rounded.FolderOpen, null, tint = Accent, modifier = Modifier.size(36.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Permita o acesso às músicas", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(
+                    if (permissionDenied) "Sem essa permissão, o Nexus Music não consegue listar seus arquivos de áudio."
+                    else "O aplicativo precisa dessa permissão para mostrar suas músicas locais.",
+                    color = Muted, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onRequestPermission) { Text("Permitir acesso") }
+            }
+            tracks.isEmpty() -> Text("Nenhuma música encontrada. Adicione arquivos de áudio ao dispositivo e atualize a biblioteca.", color = Muted, fontSize = 13.sp)
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                items(tracks, key = { it.id }) { track ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
+                            .clickable { onPlay(track) }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
+                    }
                 }
-                Text("v1.0.0", color = Muted, fontSize = 11.sp)
             }
         }
     }
 }
 
 @Composable
-private fun QuickCard(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier) {
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(SurfaceDark).clickable { }.padding(vertical = 17.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+private fun MiniPlayer(track: MusicTrack, playing: Boolean, onPlayPause: () -> Unit, onNext: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF202630)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = Accent, modifier = Modifier.size(23.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = onPlayPause) {
+            Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Accent)
+        }
+        IconButton(onClick = onNext) {
+            Icon(Icons.Rounded.SkipNext, null, tint = Color.White)
+        }
     }
+}
+
+private fun formatDuration(durationMs: Long): String {
+    val totalSeconds = durationMs / 1000
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
 
 @Composable
