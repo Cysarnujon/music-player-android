@@ -347,8 +347,7 @@ private fun PlaylistScreen(
     onEditMetadata: (MusicTrack) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
-    onRemoveFromPlaylist: (String, MusicTrack) -> Unit,
-    onEditMetadata: (MusicTrack) -> Unit
+    onRemoveFromPlaylist: (String, MusicTrack) -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
