@@ -121,10 +121,10 @@ private fun NexusMusicApp() {
             selectedTab = "Início"
             tabBackStack.clear()
             tabBackStack.add("Início")
-        } else if (selectedTab == "Biblioteca") {
-            selectedTab = "Coleção"
+        } else if (selectedTab == "Biblioteca" || selectedTab == "Coleção") {
+            selectedTab = "Músicas"
             tabBackStack.clear()
-            tabBackStack.add("Coleção")
+            tabBackStack.add("Músicas")
         }
     }
     fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
@@ -499,12 +499,12 @@ private fun NexusMusicApp() {
                     tracks = tracks,
                     playlists = playlists,
                     currentTrack = currentTrack,
-                    onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Coleção"); if (!permissionGranted) requestAudioPermission() },
+                    onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab(category); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = ::playTrack,
                     loadingProgress = if (libraryLoading) libraryProgress else null
                 )
-                "Coleção" -> CollectionScreen(
+                "Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Coleção" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
                     onLoadGenres = ::loadGenresIfNeeded,
@@ -514,7 +514,7 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack,
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    requestedCategory = requestedCollectionCategory,
+                    requestedCategory = if (selectedTab == "Coleção") "Músicas" else selectedTab,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
@@ -1123,14 +1123,22 @@ private fun CollectionScreen(
             }
     }
 
-    val categories = listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano")
-
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Sua coleção", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                Text("${tracks.size} músicas no dispositivo", color = Muted, fontSize = 12.sp)
+                Text(category, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when (category) {
+                        "Músicas" -> "${tracks.size} músicas"
+                        "Álbuns" -> "${itemCount} álbuns"
+                        "Artistas" -> "${itemCount} artistas"
+                        "Gêneros" -> "${itemCount} gêneros"
+                        "Ano" -> "${itemCount} anos"
+                        else -> "${tracks.size} músicas"
+                    },
+                    color = Muted, fontSize = 12.sp
+                )
             }
             OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
         }
@@ -1150,29 +1158,7 @@ private fun CollectionScreen(
                 focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent
             )
         )
-        Spacer(Modifier.height(10.dp))
-        androidx.compose.foundation.lazy.LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(vertical = 4.dp),
-        ) {
-            items(categories, key = { it }, contentType = { "category" }) { item ->
-                FilterChip(
-                    selected = category == item,
-                    onClick = {
-                        category = item
-                        selectedGroup = null
-                        if (item == "Gêneros") onLoadGenres()
-                    },
-                    label = { Text(item, fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFF293322),
-                        selectedLabelColor = Accent,
-                        labelColor = Muted
-                    )
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(14.dp))
         when {
             !permissionGranted -> Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
