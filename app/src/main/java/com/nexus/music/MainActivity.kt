@@ -2,6 +2,7 @@ package com.nexus.music
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -34,7 +35,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import java.util.concurrent.Executor
 
 private val Background = Color(0xFF0B0D12)
 private val SurfaceDark = Color(0xFF171A22)
@@ -60,8 +63,23 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NexusMusicApp() {
     val context = LocalContext.current
-    val player = remember {
-        ExoPlayer.Builder(context).build()
+    val controllerFuture = remember {
+        MediaController.Builder(
+            context,
+            SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
+        ).buildAsync()
+    }
+    var player by remember { mutableStateOf<MediaController?>(null) }
+
+    LaunchedEffect(controllerFuture) {
+        controllerFuture.addListener(
+            { runCatching { player = controllerFuture.get() } },
+            Executor { command -> command.run() }
+        )
+    }
+
+    DisposableEffect(controllerFuture) {
+        onDispose { MediaController.releaseFuture(controllerFuture) }
     }
     var selectedTab by remember { mutableStateOf("Início") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
@@ -95,23 +113,27 @@ private fun NexusMusicApp() {
     }
 
     DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+        val activePlayer = player
+        if (activePlayer == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
             }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
+            activePlayer.addListener(listener)
+            onDispose { activePlayer.removeListener(listener) }
         }
     }
 
     fun playTrack(track: MusicTrack) {
         currentTrack = track
-        player.setMediaItem(MediaItem.fromUri(track.uri))
-        player.prepare()
-        player.play()
+        player?.let { controller ->
+            controller.setMediaItem(MediaItem.fromUri(track.uri))
+            controller.prepare()
+            controller.play()
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -128,7 +150,7 @@ private fun NexusMusicApp() {
                             track = track,
                             playing = isPlaying,
                             onPlayPause = {
-                                if (player.isPlaying) player.pause() else player.play()
+                                if (player?.isPlaying == true) player?.pause() else player?.play()
                             },
                             onNext = {
                                 val index = tracks.indexOfFirst { it.id == track.id }
