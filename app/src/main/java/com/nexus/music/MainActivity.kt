@@ -451,10 +451,12 @@ private fun NexusMusicApp() {
                 when (selectedTab) {
                 "Início" -> HomeScreen(
                     modifier = Modifier.padding(padding),
-                    trackCount = tracks.size,
+                    tracks = tracks,
+                    playlists = playlists,
                     currentTrack = currentTrack,
                     onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Coleção"); if (!permissionGranted) requestAudioPermission() },
-                    albumCount = tracks.map { it.album }.distinct().size
+                    onOpenPlaylists = { navigateToTab("Playlists") },
+                    onPlay = ::playTrack
                 )
                 "Coleção" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
@@ -757,15 +759,36 @@ private fun loadLocalMusic(
 @Composable
 private fun HomeScreen(
     modifier: Modifier = Modifier,
-    trackCount: Int,
-    albumCount: Int,
+    tracks: List<MusicTrack>,
+    playlists: Map<String, Set<Long>>,
     currentTrack: MusicTrack?,
-    onOpenCollection: (String) -> Unit
+    onOpenCollection: (String) -> Unit,
+    onOpenPlaylists: () -> Unit,
+    onPlay: (MusicTrack) -> Unit
 ) {
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val query = searchQuery.trim()
+    val matchingTracks = remember(tracks, query) {
+        if (query.isBlank()) emptyList() else tracks.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.artist.contains(query, ignoreCase = true) ||
+                it.album.contains(query, ignoreCase = true) ||
+                it.genre.contains(query, ignoreCase = true) ||
+                it.year.toString().contains(query)
+        }.take(8)
+    }
+    val matchingPlaylists = remember(playlists, query) {
+        if (query.isBlank()) emptyList() else playlists.keys.filter { it.contains(query, ignoreCase = true) }.take(4)
+    }
+    val albumCount = tracks.map { it.album }.filter { it.isNotBlank() }.distinct().size
+    val artistCount = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size
+    val genreCount = tracks.map { it.genre }.filter { it.isNotBlank() }.distinct().size
+    val yearCount = tracks.map { it.year }.filter { it > 0 }.distinct().size
+
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -779,24 +802,72 @@ private fun HomeScreen(
             }
         }
         item {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark)
-                    .clickable(onClick = { onOpenCollection("Músicas") }).padding(15.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.Search, null, tint = Muted)
-                Spacer(Modifier.width(10.dp))
-                Text("Abrir sua coleção musical", color = Muted, fontSize = 13.sp)
-                Spacer(Modifier.weight(1f))
-                Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
-            }
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Buscar músicas, artistas, álbuns...", color = Muted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, "Limpar busca", tint = Muted)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(18.dp)
+            )
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Músicas", Icons.Rounded.MusicNote, "$trackCount faixas", Modifier.weight(1f)) { onOpenCollection("Músicas") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", Modifier.weight(1f)) { onOpenCollection("Músicas") }
                     QuickCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", Modifier.weight(1f)) { onOpenCollection("Álbuns") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", Modifier.weight(1f)) { onOpenCollection("Artistas") }
+                    QuickCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", Modifier.weight(1f)) { onOpenCollection("Gêneros") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano") }
+                    QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f), onOpenPlaylists)
+                }
+            }
+        }
+        if (query.isNotBlank()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("RESULTADOS DA BUSCA", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    if (matchingTracks.isEmpty() && matchingPlaylists.isEmpty()) {
+                        Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 13.sp)
+                    }
+                    matchingTracks.forEach { track ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
+                                .clickable { onPlay(track) }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" • "), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent)
+                        }
+                    }
+                    matchingPlaylists.forEach { name ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
+                                .clickable { onOpenPlaylists() }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.QueueMusic, null, tint = Accent)
+                            Text(name, color = Color.White, modifier = Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+                        }
+                    }
                 }
             }
         }
@@ -812,14 +883,12 @@ private fun HomeScreen(
                     }
                     Column(Modifier.weight(1f).padding(start = 13.dp)) {
                         Text(currentTrack?.title ?: "Nada tocando ainda", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(currentTrack?.artist ?: "Escolha uma música da biblioteca", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(currentTrack?.artist ?: "Escolha uma música da sua coleção", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-        item {
-            Text("Nexus Music • Sua música, em um só lugar.", color = Muted, fontSize = 12.sp)
-        }
+        item { Text("Nexus Music • Sua música, em um só lugar.", color = Muted, fontSize = 12.sp) }
     }
 }
 
