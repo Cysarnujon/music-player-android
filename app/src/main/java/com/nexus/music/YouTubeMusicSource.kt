@@ -41,7 +41,7 @@ object YouTubeMusicSource {
         val body = JSONObject()
             .put("context", clientContext("WEB_REMIX", WEB_CLIENT_VERSION))
             .put("query", cleanQuery)
-        val response = post("search", WEB_API_KEY, body)
+        val response = post("search", WEB_API_KEY, body, "WEB_REMIX", WEB_CLIENT_VERSION)
         val renderers = mutableListOf<JSONObject>()
         collectObjects(response, "musicResponsiveListItemRenderer", renderers)
 
@@ -70,7 +70,7 @@ object YouTubeMusicSource {
                     .put("videoId", videoId)
                     .put("contentCheckOk", true)
                     .put("racyCheckOk", true)
-                val response = post("player", key, body)
+                val response = post("player", key, body, clientName, version)
                 val streaming = response.optJSONObject("streamingData")
                     ?: throw IllegalStateException(
                         response.optJSONObject("playabilityStatus")
@@ -112,7 +112,7 @@ object YouTubeMusicSource {
                     .put("utcOffsetMinutes", -180)
             )
 
-    private fun post(endpoint: String, apiKey: String, body: JSONObject): JSONObject {
+    private fun post(endpoint: String, apiKey: String, body: JSONObject, clientName: String, clientVersion: String): JSONObject {
         val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
         val connection = (URL("${BASE_URL}${endpoint}?key=${encodedKey}&prettyPrint=false")
             .openConnection() as HttpURLConnection).apply {
@@ -125,8 +125,8 @@ object YouTubeMusicSource {
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Origin", "https://music.youtube.com")
             setRequestProperty("Referer", "https://music.youtube.com/")
-            setRequestProperty("X-YouTube-Client-Name", if (endpoint == "player") "21" else "67")
-            setRequestProperty("X-YouTube-Client-Version", if (endpoint == "player") ANDROID_MUSIC_VERSION else WEB_CLIENT_VERSION)
+            setRequestProperty("X-YouTube-Client-Name", if (clientName == "ANDROID_MUSIC") "21" else "67")
+            setRequestProperty("X-YouTube-Client-Version", clientVersion)
         }
         try {
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
