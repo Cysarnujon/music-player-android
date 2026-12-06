@@ -1061,6 +1061,7 @@ private fun CollectionScreen(
     LaunchedEffect(requestedCategory) {
         category = requestedCategory
         selectedGroup = null
+        if (requestedCategory == "Gêneros") onLoadGenres()
     }
     val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano")
     var visibleTrackCount by remember(category, searchQuery, selectedGroup) { mutableIntStateOf(100) }
