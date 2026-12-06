@@ -1,11 +1,20 @@
 package com.nexus.music
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap.CompressFormat
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +50,7 @@ import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.audio.mp3.MP3File
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
+import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
 
 @Composable
@@ -54,8 +64,23 @@ fun MetadataEditorScreen() {
     var album by remember { mutableStateOf("") }
     var genre by remember { mutableStateOf("") }
     var year by remember { mutableStateOf("") }
+    var cover by remember { mutableStateOf<Bitmap?>(null) }
+    var coverChanged by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Selecione um arquivo MP3 para começar.") }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    BitmapFactory.decodeStream(input)?.let {
+                        cover = resizeCover(it)
+                        coverChanged = true
+                    }
+                }
+            }.onFailure { status = "Não foi possível abrir a imagem: ${it.message}" }
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -75,7 +100,8 @@ fun MetadataEditorScreen() {
                                 tag.getFirst(FieldKey.ARTIST).orEmpty(),
                                 tag.getFirst(FieldKey.ALBUM).orEmpty(),
                                 tag.getFirst(FieldKey.GENRE).orEmpty(),
-                                tag.getFirst(FieldKey.YEAR).orEmpty())
+                                tag.getFirst(FieldKey.YEAR).orEmpty(),
+                                tag.firstArtwork?.binaryData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) })
                         } finally { temp.delete() }
                     }
                 }
@@ -86,6 +112,8 @@ fun MetadataEditorScreen() {
                     album = it.album
                     genre = it.genre
                     year = it.year
+                    cover = it.cover
+                    coverChanged = false
                     status = "Arquivo carregado. Faça as alterações e salve."
                 }.onFailure {
                     selectedUri = null
@@ -113,6 +141,22 @@ fun MetadataEditorScreen() {
                         writeField(tag, FieldKey.ALBUM, album)
                         writeField(tag, FieldKey.GENRE, genre)
                         writeField(tag, FieldKey.YEAR, year)
+                        if (coverChanged) {
+                            if (cover == null) {
+                                tag.deleteArtworkField()
+                            } else {
+                                val imageFile = File.createTempFile("nexus_cover_", ".jpg", context.cacheDir)
+                                try {
+                                    imageFile.outputStream().use { cover!!.compress(CompressFormat.JPEG, 92, it) }
+                                    val artwork = StandardArtwork.createArtworkFromFile(imageFile).apply {
+                                        pictureType = 3
+                                        mimeType = "image/jpeg"
+                                    }
+                                    tag.deleteArtworkField()
+                                    tag.setField(tag.createField(artwork))
+                                } finally { imageFile.delete() }
+                            }
+                        }
                         audio.commit()
                         val output = context.contentResolver.openOutputStream(uri, "wt")
                             ?: error("O provedor do arquivo não permite gravação.")
@@ -149,6 +193,15 @@ fun MetadataEditorScreen() {
                 Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text("Capa do álbum", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
+                cover?.let { bitmap ->
+                    Image(bitmap.asImageBitmap(), contentDescription = "Capa do álbum", contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(14.dp)))
+                } ?: Text("Nenhuma capa selecionada", color = Color(0xFF9298A5), fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { imagePicker.launch("image/*") }, enabled = !busy) { Text("Escolher capa") }
+                    Button(onClick = { cover = null; coverChanged = true }, enabled = !busy && cover != null) { Text("Remover") }
+                }
                 Text("Informações principais", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
                 EditTagField("Título", title) { title = it }
                 EditTagField("Artista", artist) { artist = it }
@@ -179,7 +232,7 @@ private fun EditTagField(label: String, value: String, onChange: (String) -> Uni
 
 private data class TagValues(
     val name: String, val title: String, val artist: String,
-    val album: String, val genre: String, val year: String
+    val album: String, val genre: String, val year: String, val cover: Bitmap?
 )
 
 private fun displayName(context: Context, uri: Uri): String? {
@@ -194,6 +247,14 @@ private fun copyToCache(context: Context, uri: Uri): File {
         temp.outputStream().use { output -> input.copyTo(output) }
     } ?: error("Não foi possível abrir o arquivo selecionado.")
     return temp
+}
+
+private fun resizeCover(source: Bitmap): Bitmap {
+    val maxSide = 1200f
+    val scale = minOf(1f, maxSide / maxOf(source.width, source.height))
+    if (scale >= 1f) return source
+    return Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1),
+        (source.height * scale).toInt().coerceAtLeast(1), true)
 }
 
 private fun writeField(tag: Tag, key: FieldKey, value: String) {
