@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -83,15 +84,19 @@ private fun NexusMusicApp() {
     DisposableEffect(controllerFuture) {
         onDispose { MediaController.releaseFuture(controllerFuture) }
     }
-    var selectedTab by remember { mutableStateOf("Início") }
+    var selectedTab by rememberSaveable { mutableStateOf("Início") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
-    var showFullPlayer by remember { mutableStateOf(false) }
+    var showFullPlayer by rememberSaveable { mutableStateOf(false) }
     var playbackPosition by remember { mutableLongStateOf(0L) }
     var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
-    var openedPlaylist by remember { mutableStateOf<String?>(null) }
+    var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = showFullPlayer || openedPlaylist != null) {
+        if (showFullPlayer) showFullPlayer = false else openedPlaylist = null
+    }
     var permissionGranted by remember {
         mutableStateOf(hasAudioPermission(context))
     }
@@ -256,12 +261,13 @@ private fun NexusMusicApp() {
                     onAddToPlaylist = ::addToPlaylist
                 )
                 "Playlists" -> PlaylistScreen(
+                    modifier = Modifier.padding(padding),
                     tracks = tracks, favoriteIds = favoriteIds, playlists = playlists,
                     openedPlaylist = openedPlaylist, onOpenPlaylist = { openedPlaylist = it },
                     onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
                     onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite
                 )
-                else -> MetadataEditorScreen()
+                else -> MetadataEditorScreen(modifier = Modifier.padding(padding))
             }
         }
     }
@@ -299,6 +305,7 @@ private fun savePlaylists(context: android.content.Context, playlists: Map<Strin
 
 @Composable
 private fun PlaylistScreen(
+    modifier: Modifier = Modifier,
     tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
     onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack) -> Unit,
@@ -309,7 +316,7 @@ private fun PlaylistScreen(
     val isFavorites = openedPlaylist == "♥ Favoritas"
     val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
     val selectedTracks = tracks.filter { it.id in selectedIds }
-    Column(Modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
+    Column(modifier.fillMaxSize().background(Background).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(24.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (openedPlaylist != null) IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Voltar", tint = Color.White) }
