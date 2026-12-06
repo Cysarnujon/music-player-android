@@ -1,4 +1,4 @@
-# Allow R8 to remove optional desktop-only image/UI paths from jaudiotagger.
+# Android-compatible R8 configuration: remove optional desktop-only paths from jaudiotagger.
 -dontwarn java.awt.**
 -dontwarn javax.imageio.**
 -dontwarn javax.swing.**
