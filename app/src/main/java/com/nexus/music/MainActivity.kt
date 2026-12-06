@@ -53,6 +53,9 @@ data class MusicTrack(
     val title: String,
     val artist: String,
     val album: String,
+    val year: Int,
+    val genre: String,
+    val folder: String,
     val duration: Long,
     val uri: Uri
 )
@@ -283,6 +286,7 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack,
                     favoriteIds = favoriteIds,
                     playlists = playlists,
+                    onOpenPlaylists = { selectedTab = "Playlists" },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; selectedTab = "Editor" }
@@ -466,7 +470,9 @@ private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
         MediaStore.Audio.Media.TITLE,
         MediaStore.Audio.Media.ARTIST,
         MediaStore.Audio.Media.ALBUM,
-        MediaStore.Audio.Media.DURATION
+        MediaStore.Audio.Media.DURATION,
+        MediaStore.Audio.Media.YEAR,
+        MediaStore.Audio.Media.DATA
     )
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
     val result = mutableListOf<MusicTrack>()
@@ -478,7 +484,9 @@ private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
         val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
         val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
         val albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-        val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)\n        val yearColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)\n        val dataColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+        val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+        val yearColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
+        val dataColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
         while (cursor.moveToNext()) {
             val id = cursor.getLong(idColumn)
             result += MusicTrack(
@@ -486,6 +494,9 @@ private fun loadLocalMusic(context: android.content.Context): List<MusicTrack> {
                 title = cursor.getString(titleColumn) ?: "Faixa sem título",
                 artist = cursor.getString(artistColumn)?.takeUnless { it == "<unknown>" } ?: "Artista desconhecido",
                 album = cursor.getString(albumColumn)?.takeUnless { it == "<unknown>" } ?: "Álbum desconhecido",
+                year = cursor.getInt(yearColumn),
+                genre = "Gênero não informado",
+                folder = cursor.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
                 duration = cursor.getLong(durationColumn),
                 uri = ContentUris.withAppendedId(collection, id)
             )
