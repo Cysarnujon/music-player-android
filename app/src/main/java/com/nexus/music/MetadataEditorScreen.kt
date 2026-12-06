@@ -64,6 +64,14 @@ fun MetadataEditorScreen() {
     var album by remember { mutableStateOf("") }
     var genre by remember { mutableStateOf("") }
     var year by remember { mutableStateOf("") }
+    var albumArtist by remember { mutableStateOf("") }
+    var composer by remember { mutableStateOf("") }
+    var track by remember { mutableStateOf("") }
+    var trackTotal by remember { mutableStateOf("") }
+    var discNumber by remember { mutableStateOf("") }
+    var discTotal by remember { mutableStateOf("") }
+    var lyrics by remember { mutableStateOf("") }
+    var comment by remember { mutableStateOf("") }
     var cover by remember { mutableStateOf<Bitmap?>(null) }
     var coverChanged by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -101,6 +109,14 @@ fun MetadataEditorScreen() {
                                 tag.getFirst(FieldKey.ALBUM).orEmpty(),
                                 tag.getFirst(FieldKey.GENRE).orEmpty(),
                                 tag.getFirst(FieldKey.YEAR).orEmpty(),
+                                tag.getFirst(FieldKey.ALBUM_ARTIST).orEmpty(),
+                                tag.getFirst(FieldKey.COMPOSER).orEmpty(),
+                                tag.getFirst(FieldKey.TRACK).orEmpty(),
+                                tag.getFirst(FieldKey.TRACK_TOTAL).orEmpty(),
+                                tag.getFirst(FieldKey.DISC_NO).orEmpty(),
+                                tag.getFirst(FieldKey.DISC_TOTAL).orEmpty(),
+                                tag.getFirst(FieldKey.LYRICS).orEmpty(),
+                                tag.getFirst(FieldKey.COMMENT).orEmpty(),
                                 tag.firstArtwork?.binaryData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) })
                         } finally { temp.delete() }
                     }
@@ -112,6 +128,14 @@ fun MetadataEditorScreen() {
                     album = it.album
                     genre = it.genre
                     year = it.year
+                    albumArtist = it.albumArtist
+                    composer = it.composer
+                    track = it.track
+                    trackTotal = it.trackTotal
+                    discNumber = it.discNumber
+                    discTotal = it.discTotal
+                    lyrics = it.lyrics
+                    comment = it.comment
                     cover = it.cover
                     coverChanged = false
                     status = "Arquivo carregado. Faça as alterações e salve."
@@ -141,6 +165,14 @@ fun MetadataEditorScreen() {
                         writeField(tag, FieldKey.ALBUM, album)
                         writeField(tag, FieldKey.GENRE, genre)
                         writeField(tag, FieldKey.YEAR, year)
+                        writeField(tag, FieldKey.ALBUM_ARTIST, albumArtist)
+                        writeField(tag, FieldKey.COMPOSER, composer)
+                        writeField(tag, FieldKey.TRACK, track)
+                        writeField(tag, FieldKey.TRACK_TOTAL, trackTotal)
+                        writeField(tag, FieldKey.DISC_NO, discNumber)
+                        writeField(tag, FieldKey.DISC_TOTAL, discTotal)
+                        writeField(tag, FieldKey.LYRICS, lyrics)
+                        writeField(tag, FieldKey.COMMENT, comment)
                         if (coverChanged) {
                             if (cover == null) {
                                 tag.deleteArtworkField()
@@ -208,6 +240,19 @@ fun MetadataEditorScreen() {
                 EditTagField("Álbum", album) { album = it }
                 EditTagField("Gênero", genre) { genre = it }
                 EditTagField("Ano", year) { year = it }
+                Text("Créditos e organização", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
+                EditTagField("Artista do álbum", albumArtist) { albumArtist = it }
+                EditTagField("Compositor", composer) { composer = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) { EditTagField("Faixa nº", track) { track = it } }
+                    Column(Modifier.weight(1f)) { EditTagField("Total de faixas", trackTotal) { trackTotal = it } }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) { EditTagField("Disco nº", discNumber) { discNumber = it } }
+                    Column(Modifier.weight(1f)) { EditTagField("Total de discos", discTotal) { discTotal = it } }
+                }
+                EditTagArea("Letra da música", lyrics) { lyrics = it }
+                EditTagArea("Comentários", comment) { comment = it }
                 Button(onClick = ::save, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Salvar metadados")
                 }
@@ -220,7 +265,7 @@ fun MetadataEditorScreen() {
             }
         } else Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
-        Text("Esta etapa altera título, artista, álbum, gênero e ano. Capas, edição em lote e outros formatos serão adicionados em etapas seguintes.", color = Color(0xFF9298A5), fontSize = 11.sp)
+        Text("Editor MP3: informações principais, créditos, numeração, letras, comentários e capa. Edição em lote e outros formatos serão adicionados em etapas seguintes.", color = Color(0xFF9298A5), fontSize = 11.sp)
     }
 }
 
@@ -230,9 +275,18 @@ private fun EditTagField(label: String, value: String, onChange: (String) -> Uni
         singleLine = true, modifier = Modifier.fillMaxWidth())
 }
 
+@Composable
+private fun EditTagArea(label: String, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) },
+        minLines = 3, modifier = Modifier.fillMaxWidth())
+}
+
 private data class TagValues(
     val name: String, val title: String, val artist: String,
-    val album: String, val genre: String, val year: String, val cover: Bitmap?
+    val album: String, val genre: String, val year: String,
+    val albumArtist: String, val composer: String, val track: String,
+    val trackTotal: String, val discNumber: String, val discTotal: String,
+    val lyrics: String, val comment: String, val cover: Bitmap?
 )
 
 private fun displayName(context: Context, uri: Uri): String? {
