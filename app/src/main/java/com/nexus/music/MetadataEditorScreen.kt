@@ -34,8 +34,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -53,7 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,11 +89,6 @@ fun MetadataEditorScreen(
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Selecione um arquivo MP3 para começar.") }
     var menuExpanded by remember { mutableStateOf(false) }
-    var applicationKey by remember {
-        mutableStateOf(context.getSharedPreferences("nexus_music_library", Context.MODE_PRIVATE)
-            .getString("acoustid_application_key", "").orEmpty())
-    }
-    var identification by remember { mutableStateOf<MusicIdentification?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -178,35 +170,6 @@ fun MetadataEditorScreen(
         }
     }
 
-    fun identifyMusic() {
-        val uri = selectedUri ?: return
-        if (applicationKey.isBlank()) {
-            status = "Informe a chave da aplicação para identificar a música."
-            return
-        }
-        busy = true
-        status = "Analisando o áudio e procurando correspondências..."
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val temp = copyToCache(context, uri)
-                    try {
-                        MusicRecognition.identify(temp, applicationKey)
-                    } finally {
-                        temp.delete()
-                    }
-                }
-            }
-            result.onSuccess {
-                identification = it
-                status = "Correspondência encontrada. Revise os dados antes de aplicar."
-            }.onFailure {
-                status = "Não foi possível identificar: ${it.message ?: "erro desconhecido"}"
-            }
-            busy = false
-        }
-    }
-
     fun save() {
         val uri = selectedUri ?: return
         busy = true
@@ -259,36 +222,6 @@ fun MetadataEditorScreen(
                 else "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
             busy = false
         }
-    }
-
-    identification?.let { match ->
-        AlertDialog(
-            onDismissRequest = { identification = null },
-            title = { Text("Resultado da identificação") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Confiança da correspondência: ${(match.score * 100).toInt()}%")
-                    Text("Título: ${match.title}")
-                    Text("Artista: ${match.artist.ifBlank { "Não informado" }}")
-                    Text("Álbum: ${match.album.ifBlank { "Não informado" }}")
-                    Text(if (match.cover != null) "Capa encontrada no catálogo." else "Não foi encontrada uma capa para este lançamento.")
-                    Text("Nada será alterado até você tocar em Aplicar sugestões.")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    title = match.title
-                    if (match.artist.isNotBlank()) artist = match.artist
-                    if (match.album.isNotBlank()) album = match.album
-                    match.cover?.let { cover = it; coverChanged = true }
-                    identification = null
-                    status = "Sugestões aplicadas ao formulário. Toque em Salvar metadados para gravar no MP3."
-                }) { Text("Aplicar sugestões") }
-            },
-            dismissButton = {
-                TextButton(onClick = { identification = null }) { Text("Cancelar") }
-            }
-        )
     }
 
     Column(
@@ -353,27 +286,6 @@ fun MetadataEditorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { imagePicker.launch("image/*") }, enabled = !busy) { Text("Escolher capa") }
                     Button(onClick = { cover = null; coverChanged = true }, enabled = !busy && cover != null) { Text("Remover") }
-                }
-                Text("Identificação automática", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = applicationKey,
-                    onValueChange = {
-                        applicationKey = it
-                        context.getSharedPreferences("nexus_music_library", Context.MODE_PRIVATE)
-                            .edit().putString("acoustid_application_key", it.trim()).apply()
-                    },
-                    label = { Text("Chave da aplicação AcoustID") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "A chave fica salva somente neste aparelho. O áudio não é enviado: apenas a impressão digital acústica.",
-                    color = Color(0xFF9298A5), fontSize = 11.sp
-                )
-                Button(onClick = ::identifyMusic, enabled = !busy && applicationKey.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text("Identificar música e buscar capa")
                 }
                 Text("Informações principais", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
                 EditTagField("Título", title) { title = it }
