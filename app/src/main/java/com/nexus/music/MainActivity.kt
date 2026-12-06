@@ -455,7 +455,7 @@ private fun NexusMusicApp() {
                     playlists = playlists,
                     currentTrack = currentTrack,
                     onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Coleção"); if (!permissionGranted) requestAudioPermission() },
-                    onOpenPlaylists = { navigateToTab("Playlists") },
+                    onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = ::playTrack
                 )
                 "Coleção" -> CollectionScreen(
@@ -763,7 +763,7 @@ private fun HomeScreen(
     playlists: Map<String, Set<Long>>,
     currentTrack: MusicTrack?,
     onOpenCollection: (String) -> Unit,
-    onOpenPlaylists: () -> Unit,
+    onOpenPlaylists: (String?) -> Unit,
     onPlay: (MusicTrack) -> Unit
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -832,7 +832,7 @@ private fun HomeScreen(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano") }
-                    QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f), onOpenPlaylists)
+                    QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f)) { onOpenPlaylists(null) }
                 }
             }
         }
@@ -860,7 +860,7 @@ private fun HomeScreen(
                     matchingPlaylists.forEach { name ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
-                                .clickable { onOpenPlaylists() }.padding(12.dp),
+                                .clickable { onOpenPlaylists(name) }.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Rounded.QueueMusic, null, tint = Accent)
