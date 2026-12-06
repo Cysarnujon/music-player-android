@@ -24,7 +24,6 @@ class AndroidKeystoreCloudCredentialStore(context: Context) : CloudCredentialSto
         Context.MODE_PRIVATE
     )
 
-    @Synchronized
     override suspend fun save(accountId: String, credentialName: String, value: String) {
         require(accountId.isNotBlank()) { "Account ID cannot be blank" }
         require(credentialName.isNotBlank()) { "Credential name cannot be blank" }
@@ -39,7 +38,6 @@ class AndroidKeystoreCloudCredentialStore(context: Context) : CloudCredentialSto
         }
     }
 
-    @Synchronized
     override suspend fun get(accountId: String, credentialName: String): String? {
         val encoded = preferences.getString(storageKey(accountId, credentialName), null) ?: return null
         val payload = Base64.decode(encoded, Base64.NO_WRAP)
@@ -51,12 +49,10 @@ class AndroidKeystoreCloudCredentialStore(context: Context) : CloudCredentialSto
         return String(cipher.doFinal(encrypted), StandardCharsets.UTF_8)
     }
 
-    @Synchronized
     override suspend fun remove(accountId: String, credentialName: String) {
         preferences.edit().remove(storageKey(accountId, credentialName)).apply()
     }
 
-    @Synchronized
     override suspend fun removeAll(accountId: String) {
         val prefix = "$KEY_PREFIX${accountId}_"
         preferences.edit().also { editor ->
@@ -106,7 +102,6 @@ class SharedPreferencesCloudAccountStore(context: Context) : CloudAccountStore {
         Context.MODE_PRIVATE
     )
 
-    @Synchronized
     override suspend fun getAccounts(): List<CloudAccount> {
         val raw = preferences.getString(ACCOUNTS_KEY, null) ?: return emptyList()
         return runCatching {
@@ -132,7 +127,6 @@ class SharedPreferencesCloudAccountStore(context: Context) : CloudAccountStore {
         }.getOrDefault(emptyList())
     }
 
-    @Synchronized
     override suspend fun saveAccount(account: CloudAccount) {
         val accounts = getAccounts().filterNot { it.id == account.id } + account
         val array = JSONArray()
@@ -151,7 +145,6 @@ class SharedPreferencesCloudAccountStore(context: Context) : CloudAccountStore {
         }
     }
 
-    @Synchronized
     override suspend fun removeAccount(accountId: String) {
         val array = JSONArray()
         getAccounts().filterNot { it.id == accountId }.forEach { item ->
