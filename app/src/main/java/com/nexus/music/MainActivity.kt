@@ -735,13 +735,13 @@ private fun LibraryScreen(
         visibleTrackCount = 100
         libraryListState.scrollToItem(0)
     }
-    val displayTracks = if (category == "Fila") queueTracks.filter { t -> searchQuery.isBlank() || t.title.contains(searchQuery, true) || t.artist.contains(searchQuery, true) || t.album.contains(searchQuery, true) } else filteredTracks
     var filteredTracks by remember { mutableStateOf(tracks) }
-    LaunchedEffect(libraryListState, visibleTrackCount, filteredTracks.size) {
+    val displayTracks = if (category == "Fila") queueTracks.filter { t -> searchQuery.isBlank() || t.title.contains(searchQuery, true) || t.artist.contains(searchQuery, true) || t.album.contains(searchQuery, true) } else filteredTracks
+    LaunchedEffect(libraryListState, visibleTrackCount, displayTracks.size) {
         snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisibleIndex ->
-                if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < filteredTracks.size) {
-                    visibleTrackCount = (visibleTrackCount + 100).coerceAtMost(filteredTracks.size)
+                if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < displayTracks.size) {
+                    visibleTrackCount = (visibleTrackCount + 100).coerceAtMost(displayTracks.size)
                 }
             }
     }
