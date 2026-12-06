@@ -1390,7 +1390,8 @@ private fun CollectionScreen(
                             key = pagedMusic.itemKey { "track_${it.id}" },
                             contentType = { "track" }
                         ) { index ->
-                            pagedMusic[index]?.let { track ->
+                            pagedMusic[index]?.let { entity ->
+                                val track = entity.toMusicTrack()
                                 CollectionTrackRow(
                                     track, favoriteIds, playlists,
                                     { selectedTrack -> onPlay(selectedTrack, tracks) },
