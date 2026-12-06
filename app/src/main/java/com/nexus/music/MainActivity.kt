@@ -109,11 +109,15 @@ private fun NexusMusicApp() {
             selectedTab = "Início"
             tabBackStack.clear()
             tabBackStack.add("Início")
+        } else if (selectedTab == "Biblioteca") {
+            selectedTab = "Coleção"
+            tabBackStack.clear()
+            tabBackStack.add("Coleção")
         }
     }
     fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
     fun returnToPreviousTab() { if (tabBackStack.size > 1) { tabBackStack.removeAt(tabBackStack.lastIndex); selectedTab = tabBackStack.last() } }
-    var requestedLibraryCategory by rememberSaveable { mutableStateOf("Músicas") }
+    var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var genresLoaded by remember { mutableStateOf(false) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
@@ -387,10 +391,9 @@ private fun NexusMusicApp() {
                         )
                     }
                     NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
-                        listOf("Início", "Biblioteca", "Playlists", "Editor").forEach { tab ->
+                        listOf("Início", "Playlists", "Editor").forEach { tab ->
                             val icon = when (tab) {
                                 "Início" -> Icons.Rounded.Home
-                                "Biblioteca" -> Icons.Rounded.LibraryMusic
                                 "Playlists" -> Icons.Rounded.QueueMusic
                                 else -> Icons.Rounded.Edit
                             }
@@ -398,7 +401,6 @@ private fun NexusMusicApp() {
                                 selected = selectedTab == tab,
                                 onClick = {
                                     navigateToTab(tab)
-                                    if (tab == "Biblioteca" && !permissionGranted) requestAudioPermission()
                                 },
                                 icon = { Icon(icon, contentDescription = tab) },
                                 label = { Text(tab, fontSize = 10.sp) },
@@ -451,9 +453,10 @@ private fun NexusMusicApp() {
                     modifier = Modifier.padding(padding),
                     trackCount = tracks.size,
                     currentTrack = currentTrack,
-                    onOpenLibrary = { category -> requestedLibraryCategory = category; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() }
+                    onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Coleção"); if (!permissionGranted) requestAudioPermission() },
+                    albumCount = tracks.map { it.album }.distinct().size
                 )
-                "Biblioteca" -> LibraryScreen(
+                "Coleção" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
                     onLoadGenres = ::loadGenresIfNeeded,
@@ -463,7 +466,7 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack,
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    requestedCategory = requestedLibraryCategory,
+                    requestedCategory = requestedCollectionCategory,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
@@ -755,8 +758,9 @@ private fun loadLocalMusic(
 private fun HomeScreen(
     modifier: Modifier = Modifier,
     trackCount: Int,
+    albumCount: Int,
     currentTrack: MusicTrack?,
-    onOpenLibrary: (String) -> Unit
+    onOpenCollection: (String) -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
@@ -777,12 +781,12 @@ private fun HomeScreen(
         item {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark)
-                    .clickable(onClick = { onOpenLibrary("Músicas") }).padding(15.dp),
+                    .clickable(onClick = { onOpenCollection("Músicas") }).padding(15.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Rounded.Search, null, tint = Muted)
                 Spacer(Modifier.width(10.dp))
-                Text("Abrir sua biblioteca musical", color = Muted, fontSize = 13.sp)
+                Text("Abrir sua coleção musical", color = Muted, fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
                 Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
             }
@@ -791,8 +795,8 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Músicas", Icons.Rounded.MusicNote, "$trackCount faixas", Modifier.weight(1f)) { onOpenLibrary("Músicas") }
-                    QuickCard("Álbuns", Icons.Rounded.Album, "Biblioteca", Modifier.weight(1f)) { onOpenLibrary("Álbuns") }
+                    QuickCard("Músicas", Icons.Rounded.MusicNote, "$trackCount faixas", Modifier.weight(1f)) { onOpenCollection("Músicas") }
+                    QuickCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", Modifier.weight(1f)) { onOpenCollection("Álbuns") }
                 }
             }
         }
@@ -838,7 +842,7 @@ private fun QuickCard(
 }
 
 @Composable
-private fun LibraryScreen(
+private fun CollectionScreen(
     modifier: Modifier,
     tracks: List<MusicTrack>,
     permissionGranted: Boolean,
@@ -927,10 +931,10 @@ private fun LibraryScreen(
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Sua biblioteca", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                Text("Sua coleção", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                 Text("${tracks.size} músicas no dispositivo", color = Muted, fontSize = 12.sp)
             }
-            OverflowActionsMenu(actions = listOf("Atualizar biblioteca" to onRequestPermission))
+            OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
         }
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -988,7 +992,7 @@ private fun LibraryScreen(
                 Button(onClick = onRequestPermission) { Text("Permitir acesso") }
             }
             tracks.isEmpty() -> Text(
-                "Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.",
+                "Nenhuma música encontrada. Adicione arquivos de áudio e atualize Sua coleção.",
                 color = Muted, fontSize = 13.sp
             )
             itemCount == 0 -> Text(
@@ -1054,7 +1058,7 @@ private fun LibraryScreen(
                                 key = { "detail_${selectedGroup}_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                                CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                             }
                         } else {
                             items(
@@ -1062,7 +1066,7 @@ private fun LibraryScreen(
                                 key = { "track_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                                CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                             }
                         }
                     }
@@ -1083,7 +1087,7 @@ private fun LibraryScreen(
 }
 
 @Composable
-private fun LibraryTrackRow(
+private fun CollectionTrackRow(
     track: MusicTrack, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onPlay: (MusicTrack) -> Unit, onToggleFavorite: (MusicTrack) -> Unit,
     onAddToPlaylist: (String, MusicTrack) -> Unit, onEditMetadata: (MusicTrack) -> Unit,
@@ -1138,11 +1142,11 @@ private fun QueueScreen(
         Text("${queueTracks.size} músicas na sequência", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(14.dp))
         if (queueTracks.isEmpty()) {
-            EmptySection("Fila vazia", "Toque em uma música da biblioteca para iniciar a reprodução.")
+            EmptySection("Fila vazia", "Toque em uma música da coleção para iniciar a reprodução.")
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                 items(queueTracks, key = { "queue_${it.id}" }, contentType = { "track" }) { track ->
-                    LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                    CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                 }
             }
         }
