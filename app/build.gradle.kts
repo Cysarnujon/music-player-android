@@ -49,5 +49,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("net.jthink:jaudiotagger:3.0.1")
     implementation("com.github.cy745:fpcalc:1.2")
+    testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
