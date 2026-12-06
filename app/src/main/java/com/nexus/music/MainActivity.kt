@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.heightIn
@@ -876,13 +877,13 @@ private fun HomeScreen(
     val searchScrollState = rememberScrollState()
 
     LaunchedEffect(query, tracks, playlists) {
-        if (query.isBlank()) {
+        if (query.length < 2) {
             matchingTracks = emptyList()
             matchingPlaylists = emptyList()
             searchLoading = false
         } else {
             searchLoading = true
-            kotlinx.coroutines.delay(180L)
+            kotlinx.coroutines.delay(400L)
             val result = withContext(Dispatchers.Default) {
                 val music = tracks.filter {
                     it.title.contains(query, ignoreCase = true) ||
@@ -966,9 +967,10 @@ private fun HomeScreen(
                     shape = RoundedCornerShape(18.dp)
                 )
                 DropdownMenu(
-                    expanded = query.isNotBlank(),
-                    onDismissRequest = { searchQuery = "" },
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                    expanded = query.length >= 2,
+                    onDismissRequest = {},
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    properties = PopupProperties(focusable = false)
                 ) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = 320.dp)
