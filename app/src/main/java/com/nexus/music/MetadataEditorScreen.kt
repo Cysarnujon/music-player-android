@@ -26,6 +26,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -76,6 +82,7 @@ fun MetadataEditorScreen(modifier: Modifier = Modifier) {
     var coverChanged by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Selecione um arquivo MP3 para começar.") }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -208,8 +215,39 @@ fun MetadataEditorScreen(modifier: Modifier = Modifier) {
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Editor de metadados", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Primeira versão • MP3", color = Color(0xFF9298A5), fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Editor de metadados", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text("Primeira versão • MP3", color = Color(0xFF9298A5), fontSize = 12.sp)
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Mais opções", tint = Color.White)
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Selecionar outro MP3") },
+                        onClick = { menuExpanded = false; if (!busy) picker.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*")) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Fechar arquivo") },
+                        onClick = {
+                            menuExpanded = false
+                            if (!busy) {
+                                selectedUri = null
+                                fileName = ""
+                                title = ""; artist = ""; album = ""; genre = ""; year = ""
+                                albumArtist = ""; composer = ""; track = ""; trackTotal = ""
+                                discNumber = ""; discTotal = ""; lyrics = ""; comment = ""
+                                cover = null; coverChanged = false
+                                status = "Arquivo fechado. Selecione outro MP3."
+                            }
+                        },
+                        enabled = !busy && selectedUri != null
+                    )
+                }
+            }
+        }
         Column(
             Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
