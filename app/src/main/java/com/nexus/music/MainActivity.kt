@@ -800,7 +800,6 @@ private fun LibraryScreen(
                     selected = category == item,
                     onClick = {
                         category = item
-                        if (item == "Playlists") onOpenPlaylists()
                         if (item == "Gêneros") onLoadGenres()
                     },
                     label = { Text(item, fontSize = 12.sp) },
@@ -811,7 +810,7 @@ private fun LibraryScreen(
         Spacer(Modifier.height(8.dp))
         when {
             category == "Equalizador" -> EqualizerScreen(Modifier.fillMaxSize())
-dead branch            !permissionGranted -> Column(
+            !permissionGranted -> Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
