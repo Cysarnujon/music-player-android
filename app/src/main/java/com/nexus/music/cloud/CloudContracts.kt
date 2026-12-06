@@ -91,3 +91,14 @@ interface CloudAccountStore {
     suspend fun saveAccount(account: CloudAccount)
     suspend fun removeAccount(accountId: String)
 }
+
+/**
+ * Stores OAuth credentials independently from account metadata.
+ * Implementations must encrypt values at rest and must never log them.
+ */
+interface CloudCredentialStore {
+    suspend fun save(accountId: String, credentialName: String, value: String)
+    suspend fun get(accountId: String, credentialName: String): String?
+    suspend fun remove(accountId: String, credentialName: String)
+    suspend fun removeAll(accountId: String)
+}
