@@ -429,10 +429,7 @@ private fun NexusMusicApp() {
                     onClose = { showFullPlayer = false },
                     onPlayPause = { if (player?.isPlaying == true) player?.pause() else player?.play() },
                     onSeek = { position -> player?.seekTo(position); playbackPosition = position },
-                    onPrevious = {
-                        val index = tracks.indexOfFirst { it.id == currentTrack!!.id }
-                        if (index > 0) playTrack(tracks[index - 1])
-                    },
+                    onPrevious = ::playPrevious,
                     onNext = ::playNext,
                     isFavorite = currentTrack!!.id in favoriteIds,
                     onToggleFavorite = { toggleFavorite(currentTrack!!) },
