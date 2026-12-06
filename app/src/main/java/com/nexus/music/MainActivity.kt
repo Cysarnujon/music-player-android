@@ -111,6 +111,10 @@ private fun NexusMusicApp() {
     var genresLoaded by remember { mutableStateOf(false) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var queueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
+    var originalQueueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
+    var queueIndex by remember { mutableIntStateOf(-1) }
+    var shuffleEnabled by rememberSaveable { mutableStateOf(false) }
+    var repeatMode by rememberSaveable { mutableStateOf("off") }
     var isPlaying by remember { mutableStateOf(false) }
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
     var playbackPosition by remember { mutableLongStateOf(0L) }
@@ -172,7 +176,69 @@ private fun NexusMusicApp() {
         }
     }
 
-    DisposableEffect(player, tracks, currentTrack, queueTracks) {
+    fun startQueueTrack(index: Int) {
+        val track = queueTracks.getOrNull(index) ?: return
+        queueIndex = index
+        currentTrack = track
+        playbackPosition = 0L
+        player?.let { controller ->
+            controller.setMediaItem(MediaItem.fromUri(track.uri))
+            controller.prepare()
+            controller.play()
+        }
+    }
+
+    fun playNext() {
+        if (queueTracks.isEmpty()) return
+        val nextIndex = queueIndex + 1
+        when {
+            nextIndex < queueTracks.size -> startQueueTrack(nextIndex)
+            repeatMode == "all" -> startQueueTrack(0)
+        }
+    }
+
+    fun playPrevious() {
+        if (playbackPosition > 3_000L) {
+            player?.seekTo(0L)
+            playbackPosition = 0L
+        } else if (queueIndex > 0) {
+            startQueueTrack(queueIndex - 1)
+        } else {
+            player?.seekTo(0L)
+            playbackPosition = 0L
+        }
+    }
+
+    fun handlePlaybackEnded() {
+        if (repeatMode == "one") {
+            player?.seekTo(0L)
+            player?.play()
+            playbackPosition = 0L
+        } else playNext()
+    }
+
+    fun toggleShuffle() {
+        val activeId = currentTrack?.id
+        if (!shuffleEnabled) {
+            val prefix = if (queueTracks.isEmpty()) emptyList() else queueTracks.take(queueIndex.coerceAtLeast(0) + 1)
+            queueTracks = prefix + queueTracks.drop(prefix.size).shuffled()
+            shuffleEnabled = true
+        } else {
+            queueTracks = originalQueueTracks
+            queueIndex = originalQueueTracks.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+            shuffleEnabled = false
+        }
+    }
+
+    fun cycleRepeatMode() {
+        repeatMode = when (repeatMode) {
+            "off" -> "all"
+            "all" -> "one"
+            else -> "off"
+        }
+    }
+
+    DisposableEffect(player, tracks, currentTrack, queueTracks, queueIndex, repeatMode) {
         val activePlayer = player
         if (activePlayer == null) {
             onDispose { }
@@ -183,17 +249,7 @@ private fun NexusMusicApp() {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        val nextTrack = queueTracks.getOrNull(1)
-                        queueTracks = queueTracks.drop(1)
-                        if (nextTrack != null) {
-                            currentTrack = nextTrack
-                            playbackPosition = 0L
-                            activePlayer.setMediaItem(MediaItem.fromUri(nextTrack.uri))
-                            activePlayer.prepare()
-                            activePlayer.play()
-                        }
-                    }
+                    if (playbackState == Player.STATE_ENDED) handlePlaybackEnded()
                 }
             }
             activePlayer.addListener(listener)
@@ -254,14 +310,12 @@ private fun NexusMusicApp() {
 
     fun playTrack(track: MusicTrack) {
         val trackIndex = tracks.indexOfFirst { it.id == track.id }
-        queueTracks = if (trackIndex >= 0) tracks.drop(trackIndex) else listOf(track)
-        currentTrack = track
-        playbackPosition = 0L
-        player?.let { controller ->
-            controller.setMediaItem(MediaItem.fromUri(track.uri))
-            controller.prepare()
-            controller.play()
-        }
+        val baseQueue = if (trackIndex >= 0) tracks else listOf(track)
+        originalQueueTracks = baseQueue
+        queueTracks = if (shuffleEnabled && trackIndex >= 0) {
+            baseQueue.take(trackIndex + 1) + baseQueue.drop(trackIndex + 1).shuffled()
+        } else baseQueue
+        startQueueTrack(if (trackIndex >= 0) trackIndex else 0)
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -321,7 +375,7 @@ private fun NexusMusicApp() {
                             },
                             isFavorite = track.id in favoriteIds,
                             onToggleFavorite = { toggleFavorite(track) },
-                            onNext = { queueTracks.getOrNull(1)?.let(::playTrack) },
+                            onNext = ::playNext,
                             onOpen = { showFullPlayer = true }
                         )
                     }
@@ -363,7 +417,9 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; sideDestination = null; navigateToTab("Editor") }
+                    onEditMetadata = { track -> trackToEditUri = track.uri; sideDestination = null; navigateToTab("Editor") },
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying
                 )
             } else if (showFullPlayer && currentTrack != null) {
                 FullPlayerScreen(
@@ -377,11 +433,13 @@ private fun NexusMusicApp() {
                         val index = tracks.indexOfFirst { it.id == currentTrack!!.id }
                         if (index > 0) playTrack(tracks[index - 1])
                     },
-                    onNext = {
-                        queueTracks.getOrNull(1)?.let(::playTrack)
-                    },
+                    onNext = ::playNext,
                     isFavorite = currentTrack!!.id in favoriteIds,
-                    onToggleFavorite = { toggleFavorite(currentTrack!!) }
+                    onToggleFavorite = { toggleFavorite(currentTrack!!) },
+                    shuffleEnabled = shuffleEnabled,
+                    repeatMode = repeatMode,
+                    onToggleShuffle = ::toggleShuffle,
+                    onCycleRepeat = ::cycleRepeatMode
                 )
             } else saveableStateHolder.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
@@ -404,7 +462,9 @@ private fun NexusMusicApp() {
                     requestedCategory = requestedLibraryCategory,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") }
+                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
@@ -414,7 +474,9 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite,
                     onRenamePlaylist = ::renamePlaylist, onDeletePlaylist = ::deletePlaylist,
                     onRemoveFromPlaylist = ::removeFromPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") }
+                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying
                 )
                 else -> MetadataEditorScreen(
                     modifier = Modifier.padding(padding),
@@ -468,7 +530,9 @@ private fun PlaylistScreen(
     onEditMetadata: (MusicTrack) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
-    onRemoveFromPlaylist: (String, MusicTrack) -> Unit
+    onRemoveFromPlaylist: (String, MusicTrack) -> Unit,
+    currentTrackId: Long?,
+    isPlaying: Boolean
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -529,10 +593,11 @@ private fun PlaylistScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(selectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).clickable { onPlay(track) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) Color(0xFF293322) else SurfaceDark).clickable { onPlay(track) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (track.id == currentTrackId) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (track.id == currentTrackId) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                             Text(track.artist, color = Muted, fontSize = 11.sp)
                         }
                         OverflowActionsMenu(
@@ -780,7 +845,9 @@ private fun LibraryScreen(
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
-    requestedCategory: String
+    requestedCategory: String,
+    currentTrackId: Long?,
+    isPlaying: Boolean
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Músicas") }
@@ -983,7 +1050,7 @@ private fun LibraryScreen(
                                 key = { "detail_${selectedGroup}_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                             }
                         } else {
                             items(
@@ -991,7 +1058,7 @@ private fun LibraryScreen(
                                 key = { "track_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                                LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                             }
                         }
                     }
@@ -1015,19 +1082,22 @@ private fun LibraryScreen(
 private fun LibraryTrackRow(
     track: MusicTrack, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onPlay: (MusicTrack) -> Unit, onToggleFavorite: (MusicTrack) -> Unit,
-    onAddToPlaylist: (String, MusicTrack) -> Unit, onEditMetadata: (MusicTrack) -> Unit
+    onAddToPlaylist: (String, MusicTrack) -> Unit, onEditMetadata: (MusicTrack) -> Unit,
+    isCurrentTrack: Boolean = false, isPlaying: Boolean = false
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(if (isCurrentTrack) Color(0xFF293322) else SurfaceDark)
             .clickable { onPlay(track) }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.MusicNote, null, tint = Accent)
+            Icon(if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Text("${track.artist} • ${track.album}", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
@@ -1054,7 +1124,9 @@ private fun QueueScreen(
     onPlay: (MusicTrack) -> Unit,
     onToggleFavorite: (MusicTrack) -> Unit,
     onAddToPlaylist: (String, MusicTrack) -> Unit,
-    onEditMetadata: (MusicTrack) -> Unit
+    onEditMetadata: (MusicTrack) -> Unit,
+    currentTrackId: Long?,
+    isPlaying: Boolean
 ) {
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(18.dp))
@@ -1066,7 +1138,7 @@ private fun QueueScreen(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                 items(queueTracks, key = { "queue_${it.id}" }, contentType = { "track" }) { track ->
-                    LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                    LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                 }
             }
         }
@@ -1189,7 +1261,11 @@ private fun FullPlayerScreen(
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onPrevious: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    shuffleEnabled: Boolean,
+    repeatMode: String,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit
 ) {
     val duration = track.duration.coerceAtLeast(1L)
     Column(
@@ -1234,6 +1310,9 @@ private fun FullPlayerScreen(
         }
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleShuffle) {
+                Icon(Icons.Rounded.Shuffle, "Aleatório", tint = if (shuffleEnabled) Accent else Muted, modifier = Modifier.size(23.dp))
+            }
             IconButton(onClick = onPrevious) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White, modifier = Modifier.size(34.dp)) }
             IconButton(
                 onClick = onPlayPause,
@@ -1242,6 +1321,14 @@ private fun FullPlayerScreen(
                 Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproduzir ou pausar", tint = Color(0xFF10130B), modifier = Modifier.size(38.dp))
             }
             IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "Próxima", tint = Color.White, modifier = Modifier.size(34.dp)) }
+            IconButton(onClick = onCycleRepeat) {
+                Icon(
+                    if (repeatMode == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    contentDescription = when (repeatMode) { "all" -> "Repetir lista"; "one" -> "Repetir música"; else -> "Repetição desligada" },
+                    tint = if (repeatMode == "off") Muted else Accent,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
         }
         Spacer(Modifier.weight(0.8f))
     }
