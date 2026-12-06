@@ -225,44 +225,43 @@ private fun NexusMusicApp() {
     }
 
     fun startQueueTrack(index: Int) {
-        val track = queueTracks.getOrNull(index) ?: return
+        val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
-        currentTrack = track
+        currentTrack = selectedTrack
         playbackPosition = 0L
         player?.let { controller ->
-            controller.setMediaItem(MediaItem.fromUri(track.uri))
+            val mediaItems = queueTracks.map { track ->
+                MediaItem.Builder()
+                    .setUri(track.uri)
+                    .setMediaId(track.id.toString())
+                    .build()
+            }
+            controller.setMediaItems(mediaItems, index, 0L)
             controller.prepare()
             controller.play()
         }
     }
 
     fun playNext() {
-        if (queueTracks.isEmpty()) return
-        val nextIndex = queueIndex + 1
-        when {
-            nextIndex < queueTracks.size -> startQueueTrack(nextIndex)
-            repeatMode == "all" -> startQueueTrack(0)
+        val controller = player ?: return
+        if (controller.hasNextMediaItem()) {
+            controller.seekToNextMediaItem()
+        } else if (repeatMode == "all" && queueTracks.isNotEmpty()) {
+            controller.seekTo(0, 0L)
         }
     }
 
     fun playPrevious() {
+        val controller = player
         if (playbackPosition > 3_000L) {
-            player?.seekTo(0L)
+            controller?.seekTo(0L)
             playbackPosition = 0L
-        } else if (queueIndex > 0) {
-            startQueueTrack(queueIndex - 1)
+        } else if (controller?.hasPreviousMediaItem() == true) {
+            controller.seekToPreviousMediaItem()
         } else {
-            player?.seekTo(0L)
+            controller?.seekTo(0L)
             playbackPosition = 0L
         }
-    }
-
-    fun handlePlaybackEnded() {
-        if (repeatMode == "one") {
-            player?.seekTo(0L)
-            player?.play()
-            playbackPosition = 0L
-        } else playNext()
     }
 
     fun toggleShuffle() {
@@ -273,9 +272,10 @@ private fun NexusMusicApp() {
             shuffleEnabled = true
         } else {
             queueTracks = originalQueueTracks
-            queueIndex = originalQueueTracks.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
             shuffleEnabled = false
         }
+        val restoredIndex = queueTracks.indexOfFirst { it.id == activeId }.takeIf { it >= 0 } ?: 0
+        if (queueTracks.isNotEmpty()) startQueueTrack(restoredIndex)
     }
 
     fun cycleRepeatMode() {
@@ -283,6 +283,14 @@ private fun NexusMusicApp() {
             "off" -> "all"
             "all" -> "one"
             else -> "off"
+        }
+    }
+
+    LaunchedEffect(player, repeatMode) {
+        player?.repeatMode = when (repeatMode) {
+            "all" -> Player.REPEAT_MODE_ALL
+            "one" -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
         }
     }
 
@@ -296,8 +304,14 @@ private fun NexusMusicApp() {
                     isPlaying = playing
                 }
 
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) handlePlaybackEnded()
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    val transitionedId = mediaItem?.mediaId ?: return
+                    val index = queueTracks.indexOfFirst { it.id.toString() == transitionedId }
+                    if (index >= 0) {
+                        queueIndex = index
+                        currentTrack = queueTracks[index]
+                        playbackPosition = 0L
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
