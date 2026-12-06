@@ -224,11 +224,11 @@ private fun NexusMusicApp() {
         }
     }
 
-    fun startQueueTrack(index: Int) {
+    fun startQueueTrack(index: Int, startPositionMs: Long = 0L) {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
         currentTrack = selectedTrack
-        playbackPosition = 0L
+        playbackPosition = startPositionMs.coerceAtLeast(0L)
         player?.let { controller ->
             val mediaItems = queueTracks.map { track ->
                 MediaItem.Builder()
@@ -236,7 +236,7 @@ private fun NexusMusicApp() {
                     .setMediaId(track.id.toString())
                     .build()
             }
-            controller.setMediaItems(mediaItems, index, 0L)
+            controller.setMediaItems(mediaItems, index, playbackPosition)
             controller.prepare()
             controller.play()
         }
@@ -266,6 +266,7 @@ private fun NexusMusicApp() {
 
     fun toggleShuffle() {
         val activeId = currentTrack?.id
+        val resumePosition = player?.currentPosition?.coerceAtLeast(0L) ?: playbackPosition
         if (!shuffleEnabled) {
             val prefix = if (queueTracks.isEmpty()) emptyList() else queueTracks.take(queueIndex.coerceAtLeast(0) + 1)
             queueTracks = prefix + queueTracks.drop(prefix.size).shuffled()
@@ -275,7 +276,7 @@ private fun NexusMusicApp() {
             shuffleEnabled = false
         }
         val restoredIndex = queueTracks.indexOfFirst { it.id == activeId }.takeIf { it >= 0 } ?: 0
-        if (queueTracks.isNotEmpty()) startQueueTrack(restoredIndex)
+        if (queueTracks.isNotEmpty()) startQueueTrack(restoredIndex, resumePosition)
     }
 
     fun cycleRepeatMode() {
@@ -379,14 +380,11 @@ private fun NexusMusicApp() {
         savePlaylists(context, playlists)
     }
 
-    fun playTrack(track: MusicTrack) {
-        val trackIndex = tracks.indexOfFirst { it.id == track.id }
-        val baseQueue = if (trackIndex >= 0) tracks else listOf(track)
-        originalQueueTracks = baseQueue
-        queueTracks = if (shuffleEnabled && trackIndex >= 0) {
-            baseQueue.take(trackIndex + 1) + baseQueue.drop(trackIndex + 1).shuffled()
-        } else baseQueue
-        startQueueTrack(if (trackIndex >= 0) trackIndex else 0)
+    fun playTrack(track: MusicTrack, sourceTracks: List<MusicTrack> = tracks) {
+        val selection = selectPlaybackQueue(sourceTracks, track, shuffleEnabled)
+        originalQueueTracks = selection.originalTracks
+        queueTracks = selection.tracks
+        startQueueTrack(selection.currentIndex)
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -483,7 +481,7 @@ private fun NexusMusicApp() {
                     queueTracks = queueTracks,
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    onPlay = ::playTrack,
+                    onPlay = { track -> playTrack(track, queueTracks) },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; sideDestination = null; navigateToTab("Editor") },
@@ -516,7 +514,7 @@ private fun NexusMusicApp() {
                     currentTrack = currentTrack,
                     onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab(category); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
-                    onPlay = ::playTrack,
+                    onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null
                 )
                 "Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Coleção" -> CollectionScreen(
@@ -526,7 +524,7 @@ private fun NexusMusicApp() {
                     permissionGranted = permissionGranted,
                     permissionDenied = permissionDenied,
                     onRequestPermission = ::requestAudioPermission,
-                    onPlay = ::playTrack,
+                    onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     favoriteIds = favoriteIds,
                     playlists = playlists,
                     requestedCategory = if (selectedTab == "Coleção") "Músicas" else selectedTab,
@@ -541,7 +539,7 @@ private fun NexusMusicApp() {
                     tracks = tracks, favoriteIds = favoriteIds, playlists = playlists,
                     openedPlaylist = openedPlaylist, onOpenPlaylist = { openedPlaylist = it },
                     onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
-                    onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite,
+                    onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) }, onToggleFavorite = ::toggleFavorite,
                     onRenamePlaylist = ::renamePlaylist, onDeletePlaylist = ::deletePlaylist,
                     onRemoveFromPlaylist = ::removeFromPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
@@ -595,7 +593,7 @@ private fun PlaylistScreen(
     modifier: Modifier = Modifier,
     tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
-    onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack) -> Unit,
+    onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     onToggleFavorite: (MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
@@ -663,7 +661,7 @@ private fun PlaylistScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(selectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) Color(0xFF293322) else SurfaceDark).clickable { onPlay(track) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) Color(0xFF293322) else SurfaceDark).clickable { onPlay(track, selectedTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (track.id == currentTrackId) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -672,7 +670,7 @@ private fun PlaylistScreen(
                         }
                         OverflowActionsMenu(
                             actions = buildList {
-                                add("Reproduzir agora" to { onPlay(track) })
+                                add("Reproduzir agora" to { onPlay(track, selectedTracks) })
                                 add("Editar metadados" to { onEditMetadata(track) })
                                 if (isFavorites) add("Remover dos favoritos" to { onToggleFavorite(track) })
                                 else add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
@@ -879,7 +877,7 @@ private fun HomeScreen(
     currentTrack: MusicTrack?,
     onOpenCollection: (String) -> Unit,
     onOpenPlaylists: (String?) -> Unit,
-    onPlay: (MusicTrack) -> Unit,
+    onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     loadingProgress: Int? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -1002,7 +1000,7 @@ private fun HomeScreen(
                         matchingTracks.take(visibleSearchResults).forEach { track ->
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(SurfaceDark).clickable { onPlay(track) }.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    .background(SurfaceDark).clickable { onPlay(track, matchingTracks) }.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote)
@@ -1099,7 +1097,7 @@ private fun CollectionScreen(
     permissionDenied: Boolean,
     onRequestPermission: () -> Unit,
     onLoadGenres: () -> Unit,
-    onPlay: (MusicTrack) -> Unit,
+    onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
@@ -1295,7 +1293,7 @@ private fun CollectionScreen(
                                 key = { "detail_${selectedGroup}_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                                CollectionTrackRow(track, favoriteIds, playlists, { selectedTrack -> onPlay(selectedTrack, selectedGroupTracks) }, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                             }
                         } else {
                             items(
@@ -1303,7 +1301,7 @@ private fun CollectionScreen(
                                 key = { "track_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                                CollectionTrackRow(track, favoriteIds, playlists, { selectedTrack -> onPlay(selectedTrack, displayTracks) }, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                             }
                         }
                     }
