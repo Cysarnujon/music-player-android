@@ -67,6 +67,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.nexus.music.data.LocalMusicRepository
 import com.nexus.music.data.MusicLibraryDatabase
+import com.nexus.music.data.MusicTrackDao
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.LoadState
+import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
 
 private val Background = Color(0xFF0B0D12)
 private val SurfaceDark = Color(0xFF171A22)
@@ -104,9 +110,8 @@ class MainActivity : ComponentActivity() {
 private fun NexusMusicApp() {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val musicRepository = remember(context) {
-        LocalMusicRepository(MusicLibraryDatabase.getInstance(context).musicTrackDao())
-    }
+    val musicDao = remember(context) { MusicLibraryDatabase.getInstance(context).musicTrackDao() }
+    val musicRepository = remember(musicDao) { LocalMusicRepository(musicDao) }
     val controllerFuture = remember {
         MediaController.Builder(
             context,
@@ -573,6 +578,7 @@ private fun NexusMusicApp() {
                 "Biblioteca" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
+                    musicDao = musicDao,
                     onLoadGenres = ::loadGenresIfNeeded,
                     permissionGranted = permissionGranted,
                     permissionDenied = permissionDenied,
@@ -1150,6 +1156,7 @@ private fun QuickCard(
 private fun CollectionScreen(
     modifier: Modifier,
     tracks: List<MusicTrack>,
+    musicDao: MusicTrackDao,
     permissionGranted: Boolean,
     permissionDenied: Boolean,
     onRequestPermission: () -> Unit,
@@ -1163,6 +1170,22 @@ private fun CollectionScreen(
     isPlaying: Boolean
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var debouncedSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        kotlinx.coroutines.delay(250L)
+        debouncedSearchQuery = searchQuery.trim()
+    }
+    val musicPagingFlow = remember(debouncedSearchQuery, musicDao) {
+        Pager(
+            config = PagingConfig(
+                pageSize = 50,
+                initialLoadSize = 50,
+                prefetchDistance = 15,
+                enablePlaceholders = false
+            )
+        ) { musicDao.searchPagingSource(debouncedSearchQuery) }.flow
+    }
+    val pagedMusic = musicPagingFlow.collectAsLazyPagingItems()
     var category by rememberSaveable { mutableStateOf("Músicas") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedCategory) {
@@ -1222,7 +1245,8 @@ private fun CollectionScreen(
         else -> displayTracks.size
     }
 
-    LaunchedEffect(libraryListState, visibleTrackCount, itemCount) {
+    LaunchedEffect(libraryListState, visibleTrackCount, itemCount, category) {
+        if (category == "Músicas") return@LaunchedEffect
         snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisibleIndex ->
                 if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < itemCount) {
@@ -1311,6 +1335,16 @@ private fun CollectionScreen(
                 "Nenhuma música encontrada. Adicione arquivos de áudio e atualize Sua coleção.",
                 color = Muted, fontSize = 13.sp
             )
+            category == "Músicas" && pagedMusic.loadState.refresh is LoadState.Loading -> {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            category == "Músicas" && pagedMusic.itemCount == 0 -> Text(
+                if (searchQuery.isNotBlank()) "Nenhum resultado para essa busca."
+                else "Nenhuma música encontrada.",
+                color = Muted, fontSize = 13.sp
+            )
             itemCount == 0 -> Text(
                 if (searchQuery.isNotBlank()) "Nenhum resultado para essa busca."
                 else if (selectedGroup != null) "Nenhuma música encontrada neste item."
@@ -1348,6 +1382,28 @@ private fun CollectionScreen(
                                     )
                                 }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+                            }
+                        }
+                    } else if (category == "Músicas") {
+                        items(
+                            count = pagedMusic.itemCount,
+                            key = pagedMusic.itemKey { "track_${it.id}" },
+                            contentType = { "track" }
+                        ) { index ->
+                            pagedMusic[index]?.let { track ->
+                                CollectionTrackRow(
+                                    track, favoriteIds, playlists,
+                                    { selectedTrack -> onPlay(selectedTrack, tracks) },
+                                    onToggleFavorite, onAddToPlaylist, onEditMetadata,
+                                    track.id == currentTrackId, isPlaying
+                                )
+                            }
+                        }
+                        if (pagedMusic.loadState.append is LoadState.Loading) {
+                            item(key = "paged_loading") {
+                                Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                                }
                             }
                         }
                     } else {
