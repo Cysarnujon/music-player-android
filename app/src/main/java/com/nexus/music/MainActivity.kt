@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,9 +100,15 @@ private fun NexusMusicApp() {
         onDispose { MediaController.releaseFuture(controllerFuture) }
     }
     var selectedTab by rememberSaveable { mutableStateOf("Início") }
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val tabBackStack = remember { mutableStateListOf("Início") }
+    fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
+    fun returnToPreviousTab() { if (tabBackStack.size > 1) { tabBackStack.removeAt(tabBackStack.lastIndex); selectedTab = tabBackStack.last() } }
+    var requestedLibraryCategory by rememberSaveable { mutableStateOf("Músicas") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var genresLoaded by remember { mutableStateOf(false) }
     var currentTrack by remember { mutableStateOf<MusicTrack?>(null) }
+    var queueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var isPlaying by remember { mutableStateOf(false) }
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
     var playbackPosition by remember { mutableLongStateOf(0L) }
@@ -110,8 +117,8 @@ private fun NexusMusicApp() {
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
 
-    BackHandler(enabled = showFullPlayer || openedPlaylist != null) {
-        if (showFullPlayer) showFullPlayer = false else openedPlaylist = null
+    BackHandler(enabled = showFullPlayer || openedPlaylist != null || tabBackStack.size > 1) {
+        when { showFullPlayer -> showFullPlayer = false; openedPlaylist != null -> openedPlaylist = null; else -> returnToPreviousTab() }
     }
     var permissionGranted by remember {
         mutableStateOf(hasAudioPermission(context))
@@ -157,7 +164,7 @@ private fun NexusMusicApp() {
         }
     }
 
-    DisposableEffect(player, tracks, currentTrack) {
+    DisposableEffect(player, tracks, currentTrack, queueTracks) {
         val activePlayer = player
         if (activePlayer == null) {
             onDispose { }
@@ -169,9 +176,9 @@ private fun NexusMusicApp() {
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED) {
-                        val currentIndex = tracks.indexOfFirst { it.id == currentTrack?.id }
-                        val nextTrack = tracks.getOrNull(currentIndex + 1)
+                        val nextTrack = queueTracks.getOrNull(1)
                         if (nextTrack != null) {
+                            queueTracks = queueTracks.drop(1)
                             currentTrack = nextTrack
                             playbackPosition = 0L
                             activePlayer.setMediaItem(MediaItem.fromUri(nextTrack.uri))
@@ -238,6 +245,8 @@ private fun NexusMusicApp() {
     }
 
     fun playTrack(track: MusicTrack) {
+        val trackIndex = tracks.indexOfFirst { it.id == track.id }
+        queueTracks = if (trackIndex >= 0) tracks.drop(trackIndex) else listOf(track)
         currentTrack = track
         playbackPosition = 0L
         player?.let { controller ->
@@ -265,10 +274,7 @@ private fun NexusMusicApp() {
                             },
                             isFavorite = track.id in favoriteIds,
                             onToggleFavorite = { toggleFavorite(track) },
-                            onNext = {
-                                val index = tracks.indexOfFirst { it.id == track.id }
-                                if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
-                            },
+                            onNext = { queueTracks.getOrNull(1)?.let(::playTrack) },
                             onOpen = { showFullPlayer = true }
                         )
                     }
@@ -283,7 +289,7 @@ private fun NexusMusicApp() {
                             NavigationBarItem(
                                 selected = selectedTab == tab,
                                 onClick = {
-                                    selectedTab = tab
+                                    navigateToTab(tab)
                                     if (tab == "Biblioteca" && !permissionGranted) requestAudioPermission()
                                 },
                                 icon = { Icon(icon, contentDescription = tab) },
@@ -312,18 +318,18 @@ private fun NexusMusicApp() {
                         if (index > 0) playTrack(tracks[index - 1])
                     },
                     onNext = {
-                        val index = tracks.indexOfFirst { it.id == currentTrack!!.id }
-                        if (index >= 0 && index + 1 < tracks.size) playTrack(tracks[index + 1])
+                        queueTracks.getOrNull(1)?.let(::playTrack)
                     },
                     isFavorite = currentTrack!!.id in favoriteIds,
                     onToggleFavorite = { toggleFavorite(currentTrack!!) }
                 )
-            } else when (selectedTab) {
+            } else saveableStateHolder.SaveableStateProvider(selectedTab) {
+                when (selectedTab) {
                 "Início" -> HomeScreen(
                     modifier = Modifier.padding(padding),
                     trackCount = tracks.size,
                     currentTrack = currentTrack,
-                    onOpenLibrary = { selectedTab = "Biblioteca"; if (!permissionGranted) requestAudioPermission() }
+                    onOpenLibrary = { category -> requestedLibraryCategory = category; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() }
                 )
                 "Biblioteca" -> LibraryScreen(
                     modifier = Modifier.padding(padding),
@@ -335,10 +341,12 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack,
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    onOpenPlaylists = { selectedTab = "Playlists" },
+                    queueTracks = queueTracks,
+                    requestedCategory = requestedLibraryCategory,
+                    onOpenPlaylists = { navigateToTab("Playlists") },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; selectedTab = "Editor" }
+                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") }
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
@@ -348,13 +356,14 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite,
                     onRenamePlaylist = ::renamePlaylist, onDeletePlaylist = ::deletePlaylist,
                     onRemoveFromPlaylist = ::removeFromPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; selectedTab = "Editor" }
+                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") }
                 )
                 else -> MetadataEditorScreen(
                     modifier = Modifier.padding(padding),
                     initialUri = trackToEditUri,
                     onInitialUriConsumed = { trackToEditUri = null }
                 )
+                }
             }
         }
     }
@@ -619,7 +628,7 @@ private fun HomeScreen(
     modifier: Modifier = Modifier,
     trackCount: Int,
     currentTrack: MusicTrack?,
-    onOpenLibrary: () -> Unit
+    onOpenLibrary: (String) -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
@@ -640,7 +649,7 @@ private fun HomeScreen(
         item {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark)
-                    .clickable(onClick = onOpenLibrary).padding(15.dp),
+                    .clickable(onClick = { onOpenLibrary("Músicas") }).padding(15.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Rounded.Search, null, tint = Muted)
@@ -654,8 +663,8 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Músicas", Icons.Rounded.MusicNote, "$trackCount faixas", Modifier.weight(1f), onOpenLibrary)
-                    QuickCard("Álbuns", Icons.Rounded.Album, "Biblioteca", Modifier.weight(1f), onOpenLibrary)
+                    QuickCard("Músicas", Icons.Rounded.MusicNote, "$trackCount faixas", Modifier.weight(1f)) { onOpenLibrary("Músicas") }
+                    QuickCard("Álbuns", Icons.Rounded.Album, "Biblioteca", Modifier.weight(1f)) { onOpenLibrary("Álbuns") }
                 }
             }
         }
@@ -712,10 +721,13 @@ private fun LibraryScreen(
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
+    queueTracks: List<MusicTrack>,
+    requestedCategory: String,
     onOpenPlaylists: () -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Músicas") }
+    LaunchedEffect(requestedCategory) { category = requestedCategory }
     var visibleTrackCount by remember(category, searchQuery) { mutableIntStateOf(100) }
     val libraryListState = rememberLazyListState()
 
@@ -723,6 +735,7 @@ private fun LibraryScreen(
         visibleTrackCount = 100
         libraryListState.scrollToItem(0)
     }
+    val displayTracks = if (category == "Fila") queueTracks.filter { t -> searchQuery.isBlank() || t.title.contains(searchQuery, true) || t.artist.contains(searchQuery, true) || t.album.contains(searchQuery, true) } else filteredTracks
     var filteredTracks by remember { mutableStateOf(tracks) }
     LaunchedEffect(libraryListState, visibleTrackCount, filteredTracks.size) {
         snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
@@ -815,8 +828,8 @@ private fun LibraryScreen(
                 Spacer(Modifier.height(12.dp))
                 Button(onClick = onRequestPermission) { Text("Permitir acesso") }
             }
-            tracks.isEmpty() -> Text("Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.", color = Muted, fontSize = 13.sp)
-            filteredTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
+            (if (category == "Fila") queueTracks.isEmpty() else tracks.isEmpty()) -> Text(if (category == "Fila") "A fila está vazia. Toque em uma música para iniciar a reprodução." else "Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.", color = Muted, fontSize = 13.sp)
+            displayTracks.isEmpty() -> Text("Nenhum resultado para essa busca.", color = Muted, fontSize = 13.sp)
             else -> {
                 val grouped = groupedTracks
                 LazyColumn(
@@ -845,11 +858,11 @@ private fun LibraryScreen(
                             }
                         }
                     } else {
-                        items(filteredTracks.take(visibleTrackCount), key = { it.id }, contentType = { "track" }) { track ->
+                        items(displayTracks.take(visibleTrackCount), key = { it.id }, contentType = { "track" }) { track ->
                             LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
                         }
                     }
-                    if (visibleTrackCount < filteredTracks.size) {
+                    if (visibleTrackCount < displayTracks.size) {
                         item(key = "load_more_indicator") {
                             Text(
                                 "Carregando mais músicas…",
