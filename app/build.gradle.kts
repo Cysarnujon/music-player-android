@@ -17,6 +17,18 @@ android {
     }
 
     buildFeatures { compose = true }
+    buildTypes {
+        debug {
+            // Remove classes and resources that are not used by the app,
+            // especially unused Material icons, without changing app features.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
