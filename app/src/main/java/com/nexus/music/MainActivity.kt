@@ -128,9 +128,8 @@ private fun NexusMusicApp() {
         permissionGranted = granted
         permissionDenied = !granted
         if (granted) coroutineScope.launch {
-            tracks = emptyList()
             genresLoaded = false
-            loadLocalMusicInBatches(context) { batch -> tracks = tracks + batch }
+            tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
         }
     }
 
@@ -138,9 +137,8 @@ private fun NexusMusicApp() {
         if (hasAudioPermission(context)) {
             permissionGranted = true
             coroutineScope.launch {
-                tracks = emptyList()
                 genresLoaded = false
-                loadLocalMusicInBatches(context) { batch -> tracks = tracks + batch }
+                tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
             }
         } else {
             permissionLauncher.launch(audioPermission())
@@ -149,8 +147,7 @@ private fun NexusMusicApp() {
 
     LaunchedEffect(Unit) {
         if (permissionGranted) {
-            tracks = emptyList()
-            loadLocalMusicInBatches(context) { batch -> tracks = tracks + batch }
+            tracks = withContext(Dispatchers.IO) { loadLocalMusic(context) }
         } else permissionLauncher.launch(audioPermission())
     }
 
@@ -164,7 +161,7 @@ private fun NexusMusicApp() {
         }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, tracks, currentTrack) {
         val activePlayer = player
         if (activePlayer == null) {
             onDispose { }
@@ -172,6 +169,20 @@ private fun NexusMusicApp() {
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        val currentIndex = tracks.indexOfFirst { it.id == currentTrack?.id }
+                        val nextTrack = tracks.getOrNull(currentIndex + 1)
+                        if (nextTrack != null) {
+                            currentTrack = nextTrack
+                            playbackPosition = 0L
+                            activePlayer.setMediaItem(MediaItem.fromUri(nextTrack.uri))
+                            activePlayer.prepare()
+                            activePlayer.play()
+                        }
+                    }
                 }
             }
             activePlayer.addListener(listener)
@@ -232,10 +243,9 @@ private fun NexusMusicApp() {
 
     fun playTrack(track: MusicTrack) {
         currentTrack = track
+        playbackPosition = 0L
         player?.let { controller ->
-            val queue = tracks.ifEmpty { listOf(track) }
-            val startIndex = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-            controller.setMediaItems(queue.map { MediaItem.fromUri(it.uri) }, startIndex, 0L)
+            controller.setMediaItem(MediaItem.fromUri(track.uri))
             controller.prepare()
             controller.play()
         }
@@ -560,27 +570,8 @@ private fun loadAudioGenres(context: android.content.Context): Map<Long, String>
     return result
 }
 
-private suspend fun loadLocalMusicInBatches(
-    context: android.content.Context,
-    onBatchLoaded: (List<MusicTrack>) -> Unit
-) {
-    val batchSize = 300
-    var offset = 0
-    while (true) {
-        val batch = withContext(Dispatchers.IO) {
-            loadLocalMusic(context, offset, batchSize)
-        }
-        if (batch.isEmpty()) break
-        onBatchLoaded(batch)
-        offset += batch.size
-        if (batch.size < batchSize) break
-    }
-}
-
 private fun loadLocalMusic(
-    context: android.content.Context,
-    offset: Int = 0,
-    limit: Int = 300
+    context: android.content.Context
 ): List<MusicTrack> {
     val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
     val projection = arrayOf(
@@ -594,30 +585,13 @@ private fun loadLocalMusic(
     )
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
     val result = mutableListOf<MusicTrack>()
-    val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val queryArgs = Bundle().apply {
-            putString(
-                android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
-                selection
-            )
-            putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
-            putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, offset)
-            putStringArray(
-                android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
-                arrayOf(MediaStore.Audio.Media.TITLE)
-            )
-            putInt(
-                android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
-                android.content.ContentResolver.QUERY_SORT_DIRECTION_ASCENDING
-            )
-        }
-        context.contentResolver.query(collection, projection, queryArgs, null)
-    } else {
-        context.contentResolver.query(
-            collection, projection, selection, null,
-            "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-        )
-    }
+    val cursor = context.contentResolver.query(
+        collection,
+        projection,
+        selection,
+        null,
+        "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+    )
     cursor?.use {
         val idColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
         val titleColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -626,10 +600,7 @@ private fun loadLocalMusic(
         val durationColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
         val yearColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
         val dataColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-        var skipped = 0
         while (it.moveToNext()) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && skipped++ < offset) continue
-            if (result.size >= limit) break
             val id = it.getLong(idColumn)
             result += MusicTrack(
                 id = id,
