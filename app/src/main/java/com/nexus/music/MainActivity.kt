@@ -1685,7 +1685,6 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-@Composable
 private fun ThinProgressSlider(
     position: Long,
     duration: Long,
