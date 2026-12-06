@@ -780,7 +780,6 @@ private fun LibraryScreen(
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
-    queueTracks: List<MusicTrack>,
     requestedCategory: String
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
