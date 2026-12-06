@@ -54,7 +54,7 @@ import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
 
 @Composable
-fun MetadataEditorScreen() {
+fun MetadataEditorScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
@@ -203,7 +203,7 @@ fun MetadataEditorScreen() {
     }
 
     Column(
-        Modifier.fillMaxSize().background(Color(0xFF0B0D12))
+        modifier.fillMaxSize().background(Color(0xFF0B0D12))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
