@@ -65,6 +65,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.nexus.music.data.LocalMusicRepository
+import com.nexus.music.data.MusicLibraryDatabase
 
 private val Background = Color(0xFF0B0D12)
 private val SurfaceDark = Color(0xFF171A22)
@@ -102,6 +104,9 @@ class MainActivity : ComponentActivity() {
 private fun NexusMusicApp() {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val musicRepository = remember(context) {
+        LocalMusicRepository(MusicLibraryDatabase.getInstance(context).musicTrackDao())
+    }
     val controllerFuture = remember {
         MediaController.Builder(
             context,
@@ -176,21 +181,35 @@ private fun NexusMusicApp() {
         libraryLoading = true
         libraryProgress = 0
         try {
+            // Show the last complete local index immediately while MediaStore refreshes.
+            val cachedTracks = withContext(Dispatchers.IO) {
+                runCatching { musicRepository.cachedTracks() }.getOrDefault(emptyList())
+            }
+            if (cachedTracks.isNotEmpty()) {
+                tracks = cachedTracks
+                libraryProgress = 10
+            }
+
             val scannedTracks = withContext(Dispatchers.IO) {
                 loadLocalMusic(context) { progress ->
-                    coroutineScope.launch { libraryProgress = (progress * 70 / 100).coerceIn(0, 70) }
+                    coroutineScope.launch { libraryProgress = (progress * 65 / 100).coerceIn(10, 65) }
                 }
             }
-            // Load genre metadata before the collection cards are marked ready.
-            libraryProgress = 75
+            // Load genre metadata before committing the refreshed index.
+            libraryProgress = 72
             val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
-            libraryProgress = 90
-            tracks = scannedTracks.map { track ->
+            libraryProgress = 88
+            val refreshedTracks = scannedTracks.map { track ->
                 track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
             }
+            // Persist only a fully completed MediaStore scan; never replace the cache on failure.
+            withContext(Dispatchers.IO) {
+                runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
+            }
+            tracks = refreshedTracks
             genresLoaded = true
             libraryProgress = 100
-            kotlinx.coroutines.delay(350)
+            kotlinx.coroutines.delay(250)
         } finally {
             libraryLoading = false
         }
