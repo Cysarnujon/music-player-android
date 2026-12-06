@@ -916,28 +916,29 @@ private fun HomeScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
+    val searchableTracks = remember(tracks) {
+        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year}".lowercase() }
+    }
     var matchingTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var matchingPlaylists by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var visibleSearchResults by remember(query) { mutableIntStateOf(20) }
     val searchScrollState = rememberScrollState()
 
-    LaunchedEffect(query, tracks, playlists) {
+    LaunchedEffect(query, searchableTracks, playlists) {
         if (query.length < 2) {
             matchingTracks = emptyList()
             matchingPlaylists = emptyList()
             searchLoading = false
         } else {
             searchLoading = true
-            kotlinx.coroutines.delay(400L)
+            kotlinx.coroutines.delay(250L)
+            val normalizedQuery = query.lowercase()
             val result = withContext(Dispatchers.Default) {
-                val music = tracks.filter {
-                    it.title.contains(query, ignoreCase = true) ||
-                        it.artist.contains(query, ignoreCase = true) ||
-                        it.album.contains(query, ignoreCase = true) ||
-                        it.genre.contains(query, ignoreCase = true) ||
-                        it.year.toString().contains(query)
-                }
+                val music = searchableTracks.asSequence()
+                    .filter { (_, searchIndex) -> searchIndex.contains(normalizedQuery) }
+                    .map { (track, _) -> track }
+                    .toList()
                 val lists = playlists.keys.filter { it.contains(query, ignoreCase = true) }
                 music to lists
             }
@@ -1160,20 +1161,20 @@ private fun CollectionScreen(
         selectedGroup = null
     }
 
+    val searchableTracks = remember(tracks) {
+        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year}".lowercase() }
+    }
     var filteredTracks by remember { mutableStateOf(tracks) }
     val displayTracks = filteredTracks
 
-    LaunchedEffect(tracks, searchQuery) {
+    LaunchedEffect(searchableTracks, searchQuery) {
         kotlinx.coroutines.delay(120L)
-        val query = searchQuery.trim()
+        val query = searchQuery.trim().lowercase()
         filteredTracks = withContext(Dispatchers.Default) {
-            if (query.isBlank()) tracks else tracks.filter {
-                it.title.contains(query, ignoreCase = true) ||
-                    it.artist.contains(query, ignoreCase = true) ||
-                    it.album.contains(query, ignoreCase = true) ||
-                    it.genre.contains(query, ignoreCase = true) ||
-                    it.year.toString().contains(query)
-            }
+            if (query.isBlank()) tracks else searchableTracks.asSequence()
+                .filter { (_, searchIndex) -> searchIndex.contains(query) }
+                .map { (track, _) -> track }
+                .toList()
         }
     }
 
