@@ -261,7 +261,7 @@ private fun NexusMusicApp() {
                     onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
                     onPlay = ::playTrack, onToggleFavorite = ::toggleFavorite
                 )
-                else -> EmptySection("Editor de metadados", "Em desenvolvimento: edição de título, artista, álbum, gênero, ano e capas.")
+                else -> MetadataEditorScreen()
             }
         }
     }
