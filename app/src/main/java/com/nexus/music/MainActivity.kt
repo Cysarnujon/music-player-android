@@ -125,6 +125,7 @@ private fun NexusMusicApp() {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val saveableStateHolder = rememberSaveableStateHolder()
     val tabBackStack = remember { mutableStateListOf("Início") }
+    var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
     LaunchedEffect(selectedTab) {
         if (selectedTab == "Online") {
             selectedTab = "Início"
@@ -139,7 +140,6 @@ private fun NexusMusicApp() {
     }
     fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
     fun returnToPreviousTab() { if (tabBackStack.size > 1) { tabBackStack.removeAt(tabBackStack.lastIndex); selectedTab = tabBackStack.last() } }
-    var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var libraryLoading by remember { mutableStateOf(true) }
     var libraryProgress by remember { mutableIntStateOf(0) }
