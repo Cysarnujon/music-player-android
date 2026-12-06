@@ -902,7 +902,7 @@ private fun HomeScreen(
 
     val totalSearchResults = matchingTracks.size + matchingPlaylists.size
     LaunchedEffect(searchScrollState, visibleSearchResults, totalSearchResults) {
-        kotlinx.coroutines.flow.snapshotFlow { searchScrollState.value }
+        snapshotFlow { searchScrollState.value }
             .collect { scrollPosition ->
                 val remaining = searchScrollState.maxValue - scrollPosition
                 if (remaining < 180 && visibleSearchResults < totalSearchResults) {
