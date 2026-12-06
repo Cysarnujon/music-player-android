@@ -117,8 +117,8 @@ private fun NexusMusicApp() {
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
 
-    BackHandler(enabled = showFullPlayer || openedPlaylist != null || tabBackStack.size > 1) {
-        when { showFullPlayer -> showFullPlayer = false; openedPlaylist != null -> openedPlaylist = null; else -> returnToPreviousTab() }
+    BackHandler(enabled = showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
+        when { showFullPlayer -> showFullPlayer = false; selectedTab == "Playlists" && openedPlaylist != null -> openedPlaylist = null; else -> returnToPreviousTab() }
     }
     var permissionGranted by remember {
         mutableStateOf(hasAudioPermission(context))
@@ -177,8 +177,8 @@ private fun NexusMusicApp() {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED) {
                         val nextTrack = queueTracks.getOrNull(1)
+                        queueTracks = queueTracks.drop(1)
                         if (nextTrack != null) {
-                            queueTracks = queueTracks.drop(1)
                             currentTrack = nextTrack
                             playbackPosition = 0L
                             activePlayer.setMediaItem(MediaItem.fromUri(nextTrack.uri))
@@ -343,7 +343,6 @@ private fun NexusMusicApp() {
                     playlists = playlists,
                     queueTracks = queueTracks,
                     requestedCategory = requestedLibraryCategory,
-                    onOpenPlaylists = { navigateToTab("Playlists") },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") }
@@ -722,8 +721,7 @@ private fun LibraryScreen(
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
     queueTracks: List<MusicTrack>,
-    requestedCategory: String,
-    onOpenPlaylists: () -> Unit
+    requestedCategory: String
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("Músicas") }
@@ -745,7 +743,7 @@ private fun LibraryScreen(
                 }
             }
     }
-    val categories = listOf("Músicas", "Álbuns", "Artistas", "Pastas", "Gêneros", "Ano", "Fila", "Playlists", "Equalizador")
+    val categories = listOf("Músicas", "Álbuns", "Artistas", "Pastas", "Gêneros", "Ano", "Fila", "Equalizador")
     LaunchedEffect(tracks, searchQuery) {
         kotlinx.coroutines.delay(120L)
         val query = searchQuery.trim()
@@ -813,11 +811,7 @@ private fun LibraryScreen(
         Spacer(Modifier.height(8.dp))
         when {
             category == "Equalizador" -> EqualizerScreen(Modifier.fillMaxSize())
-            category == "Playlists" -> {
-                Text("Suas listas de reprodução", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text("Abra a seção Playlists na navegação inferior para criar, organizar e editar suas listas.", color = Muted, fontSize = 12.sp)
-            }
-            !permissionGranted -> Column(
+dead branch            !permissionGranted -> Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -914,75 +908,90 @@ private fun LibraryTrackRow(
 
 @Composable
 private fun EqualizerScreen(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    var enabled by rememberSaveable { mutableStateOf(false) }
-    var levels by remember { mutableStateOf(List(5) { 0f }) }
-    var presets by remember { mutableStateOf(listOf("Personalizado", "Normal", "Bass boost", "Treble boost", "Vocal")) }
     val equalizer = remember {
         runCatching { android.media.audiofx.Equalizer(0, 0) }.getOrNull()
     }
+    val bandCount = equalizer?.numberOfBands?.toInt() ?: 0
+    val bandRange = equalizer?.bandLevelRange
+    val minLevel = bandRange?.getOrNull(0)?.toFloat() ?: -1500f
+    val maxLevel = bandRange?.getOrNull(1)?.toFloat() ?: 1500f
+    var enabled by rememberSaveable { mutableStateOf(false) }
+    var levels by rememberSaveable(bandCount) {
+        mutableStateOf(List(bandCount) { index ->
+            runCatching { equalizer?.getBandLevel(index.toShort())?.toFloat() ?: 0f }.getOrDefault(0f)
+        })
+    }
+
+    LaunchedEffect(equalizer, enabled, levels) {
+        val eq = equalizer ?: return@LaunchedEffect
+        runCatching {
+            val safeRange = eq.bandLevelRange
+            eq.enabled = enabled
+            levels.forEachIndexed { index, level ->
+                if (index < eq.numberOfBands) {
+                    eq.setBandLevel(index.toShort(), level.toInt()
+                        .coerceIn(safeRange[0].toInt(), safeRange[1].toInt()).toShort())
+                }
+            }
+        }
+    }
+
     DisposableEffect(equalizer) {
         onDispose { runCatching { equalizer?.release() } }
     }
-    Column(modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(8.dp)) {
+
+    val presets = listOf("Personalizado", "Normal", "Bass boost", "Treble boost", "Vocal")
+    Column(modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp)) {
         Text("Equalizador", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("Ajuste o som da reprodução", color = Muted, fontSize = 12.sp)
+        Text("Ajuste as frequências de áudio disponíveis no aparelho", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Equalizador", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text(if (equalizer == null) "Não disponível neste dispositivo" else "Processamento de áudio do Android", color = Muted, fontSize = 11.sp)
+                Text(if (equalizer == null) "Não disponível neste dispositivo" else "$bandCount bandas detectadas", color = Muted, fontSize = 11.sp)
             }
-            Switch(checked = enabled && equalizer != null, onCheckedChange = {
-                enabled = it
-                runCatching { equalizer?.enabled = it }
-            }, enabled = equalizer != null)
+            Switch(checked = enabled && equalizer != null, onCheckedChange = { enabled = it }, enabled = equalizer != null)
         }
-        Spacer(Modifier.height(14.dp))
-        Text("Predefinições", color = Color.White, fontWeight = FontWeight.SemiBold)
-        androidx.compose.foundation.lazy.LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(presets) { preset ->
-                AssistChip(onClick = {
-                    val values = when (preset) {
-                        "Bass boost" -> listOf(800f, 500f, 0f, -200f, -300f)
-                        "Treble boost" -> listOf(-300f, -100f, 100f, 500f, 800f)
-                        "Vocal" -> listOf(-200f, 200f, 500f, 300f, -100f)
-                        else -> List(5) { 0f }
-                    }
-                    levels = values
-                    runCatching {
-                        val eq = equalizer
-                        if (eq != null) for (i in 0 until minOf(eq.numberOfBands.toInt(), 5)) eq.setBandLevel(i.toShort(), values[i].toInt().coerceIn(eq.bandLevelRange[0].toInt(), eq.bandLevelRange[1].toInt()).toShort())
-                    }
-                }, label = { Text(preset) })
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3,6 kHz", "14 kHz")
-        labels.forEachIndexed { index, label ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(label, color = Color.White, fontSize = 12.sp)
-                    Text("${levels[index].toInt()} dB", color = Muted, fontSize = 11.sp)
-                }
-                Slider(
-                    value = levels[index], onValueChange = { value ->
-                        levels = levels.toMutableList().also { it[index] = value }
-                        runCatching {
-                            val eq = equalizer
-                            if (enabled && eq != null && index < eq.numberOfBands) {
-                                val range = eq.bandLevelRange
-                                eq.setBandLevel(index.toShort(), value.toInt().coerceIn(range[0].toInt(), range[1].toInt()).toShort())
+        if (equalizer != null && bandCount > 0) {
+            Spacer(Modifier.height(14.dp))
+            Text("Predefinições", color = Color.White, fontWeight = FontWeight.SemiBold)
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(presets) { preset ->
+                    AssistChip(onClick = {
+                        levels = List(bandCount) { index ->
+                            val position = if (bandCount <= 1) 0f else index.toFloat() / (bandCount - 1)
+                            val value = when (preset) {
+                                "Bass boost" -> 700f - position * 1100f
+                                "Treble boost" -> -300f + position * 1100f
+                                "Vocal" -> 350f - kotlin.math.abs(position - 0.5f) * 700f
+                                else -> 0f
                             }
+                            value.coerceIn(minLevel, maxLevel)
                         }
-                    }, valueRange = -1000f..1000f,
-                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent)
-                )
+                    }, label = { Text(preset) })
+                }
             }
+            Spacer(Modifier.height(20.dp))
+            repeat(bandCount) { index ->
+                val centerHz = runCatching { equalizer.getCenterFreq(index.toShort()) / 1000 }.getOrDefault(0)
+                val frequencyLabel = if (centerHz >= 1000) "${centerHz / 1000f} kHz" else "$centerHz Hz"
+                val value = levels.getOrElse(index) { 0f }.coerceIn(minLevel, maxLevel)
+                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(frequencyLabel, color = Color.White, fontSize = 12.sp)
+                        Text("${"%.1f".format(value / 100f)} dB", color = Muted, fontSize = 11.sp)
+                    }
+                    Slider(value = value, onValueChange = { newValue ->
+                        levels = levels.toMutableList().also { it[index] = newValue }
+                    }, valueRange = minLevel..maxLevel,
+                        colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
+                }
+            }
+        } else {
+            Spacer(Modifier.height(16.dp))
+            Text("O aparelho não disponibilizou bandas de equalização para esta reprodução.", color = Muted, fontSize = 13.sp)
         }
-        Text("A disponibilidade do processamento depende do suporte de áudio do aparelho.", color = Muted, fontSize = 11.sp)
+        Text("As bandas, frequências e limites são lidos do equalizador disponível no Android.", color = Muted, fontSize = 11.sp)
     }
 }
 
