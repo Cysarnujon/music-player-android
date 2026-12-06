@@ -100,6 +100,8 @@ private fun NexusMusicApp() {
         onDispose { MediaController.releaseFuture(controllerFuture) }
     }
     var selectedTab by rememberSaveable { mutableStateOf("Início") }
+    var sideDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val saveableStateHolder = rememberSaveableStateHolder()
     val tabBackStack = remember { mutableStateListOf("Início") }
     fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
@@ -117,8 +119,14 @@ private fun NexusMusicApp() {
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
 
-    BackHandler(enabled = showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
-        when { showFullPlayer -> showFullPlayer = false; selectedTab == "Playlists" && openedPlaylist != null -> openedPlaylist = null; else -> returnToPreviousTab() }
+    BackHandler(enabled = drawerState.isOpen || sideDestination != null || showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
+        when {
+            drawerState.isOpen -> coroutineScope.launch { drawerState.close() }
+            sideDestination != null -> sideDestination = null
+            showFullPlayer -> showFullPlayer = false
+            selectedTab == "Playlists" && openedPlaylist != null -> openedPlaylist = null
+            else -> returnToPreviousTab()
+        }
     }
     var permissionGranted by remember {
         mutableStateOf(hasAudioPermission(context))
@@ -261,8 +269,47 @@ private fun NexusMusicApp() {
         onPrimary = Color(0xFF10130B), onBackground = Color.White,
         onSurface = Color.White
     )) {
+      ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !showFullPlayer,
+        drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = SurfaceDark) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp)) {
+                    Text("NEXUS MUSIC", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text("Acesso rápido", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                    label = { Text("Fila") },
+                    selected = sideDestination == "Fila",
+                    onClick = { sideDestination = "Fila"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
+                    label = { Text("Equalizador") },
+                    selected = sideDestination == "Equalizador",
+                    onClick = { sideDestination = "Equalizador"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+            }
+        }
+      ) {
         Scaffold(
             containerColor = Background,
+            topBar = {
+                if (!showFullPlayer) Row(
+                    Modifier.fillMaxWidth().height(52.dp).background(Background).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
+                        Icon(Icons.Rounded.Menu, contentDescription = "Abrir menu lateral", tint = Color.White)
+                    }
+                    Text("NEXUS MUSIC", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                }
+            },
             bottomBar = {
                 if (!showFullPlayer) Column {
                     currentTrack?.let { track ->
@@ -305,7 +352,20 @@ private fun NexusMusicApp() {
                 }
             }
         ) { padding ->
-            if (showFullPlayer && currentTrack != null) {
+            if (sideDestination == "Equalizador") {
+                EqualizerScreen(Modifier.padding(padding).fillMaxSize())
+            } else if (sideDestination == "Fila") {
+                QueueScreen(
+                    modifier = Modifier.padding(padding),
+                    queueTracks = queueTracks,
+                    favoriteIds = favoriteIds,
+                    playlists = playlists,
+                    onPlay = ::playTrack,
+                    onToggleFavorite = ::toggleFavorite,
+                    onAddToPlaylist = ::addToPlaylist,
+                    onEditMetadata = { track -> trackToEditUri = track.uri; sideDestination = null; navigateToTab("Editor") }
+                )
+            } else if (showFullPlayer && currentTrack != null) {
                 FullPlayerScreen(
                     track = currentTrack!!,
                     playing = isPlaying,
@@ -341,7 +401,6 @@ private fun NexusMusicApp() {
                     onPlay = ::playTrack,
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    queueTracks = queueTracks,
                     requestedCategory = requestedLibraryCategory,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
@@ -365,6 +424,7 @@ private fun NexusMusicApp() {
                 }
             }
         }
+      }
     }
 }
 
@@ -744,12 +804,7 @@ private fun LibraryScreen(
     }
 
     var filteredTracks by remember { mutableStateOf(tracks) }
-    val displayTracks = if (category == "Fila") {
-        queueTracks.filter { t ->
-            searchQuery.isBlank() || t.title.contains(searchQuery, true) ||
-                t.artist.contains(searchQuery, true) || t.album.contains(searchQuery, true)
-        }
-    } else filteredTracks
+    val displayTracks = filteredTracks
 
     LaunchedEffect(tracks, searchQuery) {
         kotlinx.coroutines.delay(120L)
@@ -796,7 +851,7 @@ private fun LibraryScreen(
             }
     }
 
-    val categories = listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Fila", "Equalizador")
+    val categories = listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano")
 
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(22.dp))
@@ -847,7 +902,6 @@ private fun LibraryScreen(
         }
         Spacer(Modifier.height(8.dp))
         when {
-            category == "Equalizador" -> EqualizerScreen(Modifier.fillMaxSize())
             !permissionGranted -> Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -863,10 +917,6 @@ private fun LibraryScreen(
                 Spacer(Modifier.height(12.dp))
                 Button(onClick = onRequestPermission) { Text("Permitir acesso") }
             }
-            category == "Fila" && queueTracks.isEmpty() -> Text(
-                "A fila está vazia. Toque em uma música para iniciar a reprodução.",
-                color = Muted, fontSize = 13.sp
-            )
             tracks.isEmpty() -> Text(
                 "Nenhuma música encontrada. Adicione arquivos de áudio e atualize a biblioteca.",
                 color = Muted, fontSize = 13.sp
@@ -993,6 +1043,34 @@ private fun LibraryTrackRow(
             text = { Column { if (playlists.isEmpty()) Text("Crie uma playlist na aba Playlists primeiro."); playlists.keys.forEach { name -> TextButton(onClick = { onAddToPlaylist(name, track); showAddDialog = false }) { Text(name) } } } },
             confirmButton = { TextButton(onClick = { showAddDialog = false }) { Text("Fechar") } }
         )
+    }
+}
+
+@Composable
+private fun QueueScreen(
+    modifier: Modifier,
+    queueTracks: List<MusicTrack>,
+    favoriteIds: Set<Long>,
+    playlists: Map<String, Set<Long>>,
+    onPlay: (MusicTrack) -> Unit,
+    onToggleFavorite: (MusicTrack) -> Unit,
+    onAddToPlaylist: (String, MusicTrack) -> Unit,
+    onEditMetadata: (MusicTrack) -> Unit
+) {
+    Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(18.dp))
+        Text("Fila de reprodução", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Text("${queueTracks.size} músicas na sequência", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(14.dp))
+        if (queueTracks.isEmpty()) {
+            EmptySection("Fila vazia", "Toque em uma música da biblioteca para iniciar a reprodução.")
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                items(queueTracks, key = { "queue_${it.id}" }, contentType = { "track" }) { track ->
+                    LibraryTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata)
+                }
+            }
+        }
     }
 }
 
