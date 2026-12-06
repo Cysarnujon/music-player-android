@@ -221,15 +221,11 @@ private fun NexusMusicApp() {
         if (permissionGranted) refreshLibrary() else { libraryLoading = false; permissionLauncher.launch(audioPermission()) }
     }
 
-    LaunchedEffect(player, showFullPlayer) {
-        // The mini-player does not display a position. Avoid waking and
-        // recomposing the whole navigation tree while browsing other screens.
-        if (!showFullPlayer) return@LaunchedEffect
+    LaunchedEffect(player, queueTracks, currentTrack) {
         val activePlayer = player ?: return@LaunchedEffect
 
-        // A user can select a track before MediaController finishes connecting.
-        // In that case startQueueTrack updates the selected queue but cannot send
-        // it to Media3. Resume that pending request as soon as the controller exists.
+        // Preserve selections made before MediaController finishes connecting,
+        // independently from whether the full player screen is currently open.
         if (activePlayer.mediaItemCount == 0 && queueTracks.isNotEmpty() && currentTrack != null) {
             val pendingIndex = queueTracks.indexOfFirst { it.id == currentTrack?.id }
             if (pendingIndex >= 0) {
@@ -244,7 +240,13 @@ private fun NexusMusicApp() {
                 activePlayer.play()
             }
         }
+    }
 
+    LaunchedEffect(player, showFullPlayer) {
+        // The mini-player does not display a position. Avoid waking and
+        // recomposing the whole navigation tree while browsing other screens.
+        if (!showFullPlayer) return@LaunchedEffect
+        val activePlayer = player ?: return@LaunchedEffect
         while (true) {
             if (activePlayer.isPlaying) {
                 playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
