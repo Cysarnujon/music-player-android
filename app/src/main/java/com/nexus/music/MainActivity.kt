@@ -49,6 +49,10 @@ import androidx.media3.session.SessionToken
 import java.util.concurrent.Executor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -347,9 +351,38 @@ private fun NexusMusicApp() {
             .setAlbumTitle(track.album)
             .apply { track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) } }
             .build()
-        player?.setMediaItem(MediaItem.Builder().setUri(streamUri).setMediaMetadata(metadata).build())
-        player?.prepare()
-        player?.play()
+        val activePlayer = player ?: throw IllegalStateException("O serviço de reprodução ainda está iniciando. Tente novamente.")
+        withTimeout(25_000L) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                val listener = object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY && continuation.isActive) {
+                            activePlayer.removeListener(this)
+                            continuation.resume(Unit)
+                        }
+                    }
+
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        if (continuation.isActive) {
+                            activePlayer.removeListener(this)
+                            continuation.resumeWithException(
+                                IllegalStateException("O áudio foi encontrado, mas o YouTube/CDN recusou a reprodução (${error.errorCodeName}). Tente outra faixa ou pesquise novamente.")
+                            )
+                        }
+                    }
+                }
+                activePlayer.addListener(listener)
+                continuation.invokeOnCancellation { activePlayer.removeListener(listener) }
+                activePlayer.setMediaItem(
+                    MediaItem.Builder()
+                        .setUri(streamUri)
+                        .setMediaMetadata(metadata)
+                        .build()
+                )
+                activePlayer.prepare()
+                activePlayer.play()
+            }
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
