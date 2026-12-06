@@ -27,6 +27,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -129,10 +130,11 @@ private fun NexusMusicApp() {
             selectedTab = "Início"
             tabBackStack.clear()
             tabBackStack.add("Início")
-        } else if (selectedTab == "Biblioteca" || selectedTab == "Coleção") {
-            selectedTab = "Músicas"
+        } else if (selectedTab in listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Coleção")) {
+            requestedCollectionCategory = if (selectedTab == "Coleção") "Músicas" else selectedTab
+            selectedTab = "Biblioteca"
             tabBackStack.clear()
-            tabBackStack.add("Músicas")
+            tabBackStack.add("Biblioteca")
         }
     }
     fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
@@ -480,9 +482,10 @@ private fun NexusMusicApp() {
                         )
                     }
                     NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
-                        listOf("Início", "Playlists", "Editor").forEach { tab ->
+                        listOf("Início", "Biblioteca", "Playlists", "Editor").forEach { tab ->
                             val icon = when (tab) {
                                 "Início" -> Icons.Rounded.Home
+                                "Biblioteca" -> Icons.Rounded.LibraryMusic
                                 "Playlists" -> Icons.Rounded.QueueMusic
                                 else -> Icons.Rounded.Edit
                             }
@@ -543,12 +546,12 @@ private fun NexusMusicApp() {
                     tracks = tracks,
                     playlists = playlists,
                     currentTrack = currentTrack,
-                    onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab(category); if (!permissionGranted) requestAudioPermission() },
+                    onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null
                 )
-                "Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Coleção" -> CollectionScreen(
+                "Biblioteca" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
                     onLoadGenres = ::loadGenresIfNeeded,
@@ -558,7 +561,7 @@ private fun NexusMusicApp() {
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    requestedCategory = if (selectedTab == "Coleção") "Músicas" else selectedTab,
+                    requestedCategory = requestedCollectionCategory,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
@@ -1227,6 +1230,30 @@ private fun CollectionScreen(
                 )
             }
             OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano").forEach { item ->
+                FilterChip(
+                    selected = category == item,
+                    onClick = {
+                        if (category != item) {
+                            category = item
+                            selectedGroup = null
+                            if (item == "Gêneros") onLoadGenres()
+                        }
+                    },
+                    label = { Text(item, fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(0xFF293322),
+                        selectedLabelColor = Accent,
+                        labelColor = Muted
+                    )
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
