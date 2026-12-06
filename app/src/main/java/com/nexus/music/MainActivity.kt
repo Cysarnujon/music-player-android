@@ -878,7 +878,7 @@ private fun HomeScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
         if (loadingProgress != null) {
             item {
@@ -966,15 +966,15 @@ private fun HomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     QuickCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", Modifier.weight(1f)) { onOpenCollection("Músicas") }
                     QuickCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", Modifier.weight(1f)) { onOpenCollection("Álbuns") }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     QuickCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", Modifier.weight(1f)) { onOpenCollection("Artistas") }
                     QuickCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", Modifier.weight(1f)) { onOpenCollection("Gêneros") }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano") }
                     QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f)) { onOpenPlaylists(null) }
                 }
