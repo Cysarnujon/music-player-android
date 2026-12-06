@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +47,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -908,56 +911,65 @@ private fun HomeScreen(
             }
         }
         item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("Buscar músicas, artistas, álbuns...", color = Muted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, "Limpar busca", tint = Muted)
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(18.dp)
-            )
-        }
-        if (query.isNotBlank()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(
-                        "${matchingTracks.size + matchingPlaylists.size} resultados",
-                        color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
-                    )
-                    if (matchingTracks.isEmpty() && matchingPlaylists.isEmpty()) {
-                        Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 12.sp)
-                    }
-                    matchingTracks.forEach { track ->
-                        Row(
-                            Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
-                                .background(SurfaceDark).clickable { onPlay(track) }.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote)
-                            Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.Center) {
-                                Text(track.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Buscar músicas, artistas, álbuns...", color = Muted) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Limpar busca", tint = Muted)
                             }
-                            Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent, modifier = Modifier.size(18.dp))
                         }
-                    }
-                    matchingPlaylists.forEach { name ->
-                        Row(
-                            Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
-                                .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(20.dp))
-                            Text(name, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(horizontal = 9.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(18.dp))
+                    },
+                    shape = RoundedCornerShape(18.dp)
+                )
+                DropdownMenu(
+                    expanded = query.isNotBlank(),
+                    onDismissRequest = { searchQuery = "" },
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()).padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            "${matchingTracks.size + matchingPlaylists.size} resultados",
+                            color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        if (matchingTracks.isEmpty() && matchingPlaylists.isEmpty()) {
+                            Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                        }
+                        matchingTracks.forEach { track ->
+                            Row(
+                                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceDark).clickable { onPlay(track) }.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote)
+                                Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.Center) {
+                                    Text(track.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        matchingPlaylists.forEach { name ->
+                            Row(
+                                Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(20.dp))
+                                Text(name, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(horizontal = 9.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
