@@ -21,6 +21,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Immutable
@@ -46,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.font.FontWeight
@@ -496,6 +499,7 @@ private fun NexusMusicApp() {
                         MiniPlayer(
                             track = track,
                             playing = isPlaying,
+                            position = playbackPosition,
                             onPlayPause = {
                                 if (player?.isPlaying == true) player?.pause() else player?.play()
                             },
@@ -1681,6 +1685,49 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
+@Composable
+private fun ThinProgressSlider(
+    position: Long,
+    duration: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeDuration = duration.coerceAtLeast(1L)
+    val progress = (position.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth().height(24.dp)
+            .pointerInput(safeDuration) {
+                fun seekAt(x: Float) {
+                    val fraction = (x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    onSeek((safeDuration * fraction).toLong())
+                }
+                detectTapGestures { seekAt(it.x) }
+            }
+            .pointerInput(safeDuration) {
+                fun seekAt(x: Float) {
+                    val fraction = (x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    onSeek((safeDuration * fraction).toLong())
+                }
+                detectDragGestures(
+                    onDragStart = { seekAt(it.x) },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        seekAt(change.position.x)
+                    }
+                )
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(Modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(Color(0xFF343A43)))
+        Box(Modifier.fillMaxWidth(progress).height(2.dp).clip(CircleShape).background(Accent))
+        Box(
+            Modifier.offset(x = (maxWidth * progress - 3.dp).coerceIn(0.dp, (maxWidth - 6.dp).coerceAtLeast(0.dp)))
+                .size(6.dp).clip(CircleShape).background(Accent)
+        )
+    }
+}
+
+@Composable
 private fun FullPlayerScreen(
     track: MusicTrack,
     playing: Boolean,
@@ -1726,11 +1773,10 @@ private fun FullPlayerScreen(
             Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(24.dp))
-        Slider(
-            value = position.coerceIn(0L, duration).toFloat(),
-            onValueChange = { onSeek(it.toLong()) },
-            valueRange = 0f..duration.toFloat(),
-            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF3A414D))
+        ThinProgressSlider(
+            position = position,
+            duration = duration,
+            onSeek = onSeek
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDuration(position), color = Muted, fontSize = 11.sp)
@@ -1765,30 +1811,37 @@ private fun FullPlayerScreen(
 @Composable
 private fun MiniPlayer(
     track: MusicTrack, playing: Boolean, isFavorite: Boolean,
+    position: Long,
     onToggleFavorite: () -> Unit, onPlayPause: () -> Unit,
     onNext: () -> Unit, onOpen: () -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TrackArtwork(track, Modifier.size(38.dp), Icons.Rounded.MusicNote)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        IconButton(onClick = onPlayPause) {
-            Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Accent)
-        }
-        IconButton(onClick = onNext) {
-            Icon(Icons.Rounded.SkipNext, null, tint = Color.White)
-        }
-        OverflowActionsMenu(
-            actions = listOf(
-                "Abrir player" to onOpen,
-                (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite
+    val progress = (position.toFloat() / track.duration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    Column(Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TrackArtwork(track, Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)), Icons.Rounded.MusicNote)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onPlayPause) {
+                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Accent)
+            }
+            IconButton(onClick = onNext) {
+                Icon(Icons.Rounded.SkipNext, null, tint = Color.White)
+            }
+            OverflowActionsMenu(
+                actions = listOf(
+                    "Abrir player" to onOpen,
+                    (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite
+                )
             )
-        )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF343A43))) {
+            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Accent))
+        }
     }
 }
 
