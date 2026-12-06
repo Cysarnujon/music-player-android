@@ -3,6 +3,7 @@ package com.nexus.music
 import android.Manifest
 import android.content.ContentUris
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -347,6 +348,17 @@ private fun NexusMusicApp() {
                     onClick = { sideDestination = "Equalizador"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
+                    label = { Text("Nexus Online") },
+                    selected = false,
+                    onClick = {
+                        coroutineScope.launch { drawerState.close() }
+                        context.startActivity(Intent(context, NexusOnlineActivity::class.java))
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
             }
         }

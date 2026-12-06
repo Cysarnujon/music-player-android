@@ -21,6 +21,7 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <activity android:name=".NexusOnlineActivity" android:exported="false" android:label="Nexus Online" />
         <activity
             android:name=".MainActivity"
             android:exported="true">
