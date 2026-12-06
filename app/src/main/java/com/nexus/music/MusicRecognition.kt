@@ -140,8 +140,13 @@ object MusicRecognitionService {
             c.setRequestProperty("Acoustid-App-Key", appKey)
             if (userKey.isNotBlank()) c.setRequestProperty("Acoustid-User-Key", userKey)
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            val body = listOf("duration" to duration.toString(), "fingerprint" to fingerprint, "meta" to "recordings releases", "format" to "json")
-                .joinToString("&") { "${enc(it.first)}=${enc(it.second)}" }
+            val body = listOf(
+                "client" to appKey,
+                "duration" to duration.toString(),
+                "fingerprint" to fingerprint,
+                "meta" to "recordings+releases",
+                "format" to "json"
+            ).joinToString("&") { "${enc(it.first)}=${enc(it.second)}" }
             c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
