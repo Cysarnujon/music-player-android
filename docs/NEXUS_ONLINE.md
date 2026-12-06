@@ -1,15 +1,23 @@
-# Nexus Online — primeira versão de teste
+# Nexus Online — Audius + Radio Browser
 
-A área Nexus Online pesquisa gravações de áudio no catálogo público do Internet Archive.
+O Nexus Online oferece dois catálogos públicos independentes, sem conta do usuário, cadastro de desenvolvedor, chave de API ou servidor próprio.
 
-- Não exige cadastro do usuário nem chave de API.
-- A pesquisa filtra itens de áudio que declaram um campo de licença.
-- A reprodução tenta localizar um arquivo MP3, OGG ou M4A nos metadados do item.
-- O áudio é enviado ao Media3/MediaSession já usado pelo Nexus Music.
-- A biblioteca local e seus dados permanecem separados.
+## Audius
+- Pesquisa faixas e artistas no catálogo Audius.
+- Usa o endpoint público de descoberta em modo de leitura, identificando o aplicativo com `app_name=NexusMusicAndroid`.
+- Solicita o stream da faixa ao endpoint de streaming do Audius.
+- A disponibilidade depende de a faixa estar marcada como reproduzível e do serviço público estar acessível.
+- O catálogo é majoritariamente de música independente; não promete disponibilidade de todo o repertório comercial.
 
-## Limitações desta versão
+## Radio Browser
+- Pesquisa emissoras pelo nome e permite filtrar por Brasil, todas, rock, pop, sertanejo e notícias.
+- Usa a API comunitária Radio Browser sem autenticação.
+- Tenta servidores públicos alternativos se o primeiro estiver indisponível.
+- Usa a URL de stream resolvida quando disponível e registra a reprodução no contador público de cliques.
+- A disponibilidade e qualidade do stream dependem da própria emissora; rádios podem ficar offline ou mudar seus endereços.
 
-O catálogo não é equivalente ao Spotify ou YouTube Music e não garante músicas comerciais populares. A licença é uma informação declarada pelo responsável pelo envio; o usuário deve consultar a página do item e seus termos antes de reutilizar ou redistribuir qualquer gravação.
+## Reprodução
+Os dois serviços enviam o áudio ao Media3/MediaSession já utilizado pelo Nexus Music. A biblioteca local, playlists e favoritos locais permanecem independentes. Não há download offline nesta etapa.
 
-A primeira versão é voltada a testar pesquisa e reprodução online. Não inclui download offline, favoritos online, histórico, imagens de capa nem integração com outros catálogos.
+## Privacidade e limites
+A pesquisa envia o texto digitado ao serviço público correspondente. Nenhuma conta, senha ou token pessoal é solicitado ou armazenado pelo Nexus Online. O uso das APIs públicas está sujeito à disponibilidade e às condições de cada serviço.
