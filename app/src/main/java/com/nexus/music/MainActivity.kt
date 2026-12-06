@@ -561,7 +561,8 @@ private fun NexusMusicApp() {
                     shuffleEnabled = shuffleEnabled,
                     repeatMode = repeatMode,
                     onToggleShuffle = ::toggleShuffle,
-                    onCycleRepeat = ::cycleRepeatMode
+                    onCycleRepeat = ::cycleRepeatMode,
+                    onOpenQueue = { sideDestination = "Fila" }
                 )
             } else saveableStateHolder.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
@@ -945,7 +946,7 @@ private fun HomeScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
     val searchableTracks = remember(tracks) {
-        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year}".lowercase() }
+        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
     }
     var matchingTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var matchingPlaylists by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1193,7 +1194,7 @@ private fun CollectionScreen(
         selectedGroup = null
         if (requestedCategory == "Gêneros") onLoadGenres()
     }
-    val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano")
+    val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano", "Pastas")
     var visibleTrackCount by remember(category, searchQuery, selectedGroup) { mutableIntStateOf(100) }
     val libraryListState = rememberLazyListState()
 
@@ -1207,7 +1208,7 @@ private fun CollectionScreen(
     }
 
     val searchableTracks = remember(tracks) {
-        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year}".lowercase() }
+        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
     }
     var filteredTracks by remember { mutableStateOf(tracks) }
     val displayTracks = filteredTracks
@@ -1232,13 +1233,27 @@ private fun CollectionScreen(
                 "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
                 "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
                     .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
+                "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
                 else -> emptyMap()
             }
         }
     }
 
     val groupNames = groupedTracks.keys.toList()
-    val selectedGroupTracks = selectedGroup?.let { groupedTracks[it].orEmpty() }.orEmpty()
+    // Search narrows group tiles; opening one shows every track in that group.
+    val selectedGroupTracks = remember(tracks, category, selectedGroup) {
+        val group = selectedGroup
+        if (group == null) emptyList() else tracks.filter { track ->
+            when (category) {
+                "Álbuns" -> track.album.ifBlank { "Álbum desconhecido" } == group
+                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" } == group
+                "Gêneros" -> track.genre.ifBlank { "Gênero não informado" } == group
+                "Ano" -> (if (track.year > 0) track.year.toString() else "Ano não informado") == group
+                "Pastas" -> track.folder.ifBlank { "Pasta desconhecida" } == group
+                else -> false
+            }
+        }
+    }
     val itemCount = when {
         category in groupCategories && selectedGroup == null -> groupNames.size
         category in groupCategories -> selectedGroupTracks.size
@@ -1267,6 +1282,7 @@ private fun CollectionScreen(
                         "Artistas" -> "${itemCount} artistas"
                         "Gêneros" -> "${itemCount} gêneros"
                         "Ano" -> "${itemCount} anos"
+                        "Pastas" -> "${itemCount} pastas"
                         else -> "${tracks.size} músicas"
                     },
                     color = Muted, fontSize = 12.sp
@@ -1279,7 +1295,7 @@ private fun CollectionScreen(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano").forEach { item ->
+            listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Pastas").forEach { item ->
                 FilterChip(
                     selected = category == item,
                     onClick = {
@@ -1518,6 +1534,11 @@ private fun QueueScreen(
     currentTrackId: Long?,
     isPlaying: Boolean
 ) {
+    val queueListState = rememberLazyListState()
+    LaunchedEffect(currentTrackId, queueTracks) {
+        val currentIndex = queueTracks.indexOfFirst { it.id == currentTrackId }
+        if (currentIndex >= 0) queueListState.animateScrollToItem(currentIndex)
+    }
     Column(modifier.fillMaxSize().background(Background).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(18.dp))
         Text("Fila de reprodução", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
@@ -1526,7 +1547,7 @@ private fun QueueScreen(
         if (queueTracks.isEmpty()) {
             EmptySection("Fila vazia", "Toque em uma música da coleção para iniciar a reprodução.")
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+            LazyColumn(state = queueListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                 items(queueTracks, key = { "queue_${it.id}" }, contentType = { "track" }) { track ->
                     CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
                 }
@@ -1674,7 +1695,8 @@ private fun FullPlayerScreen(
     shuffleEnabled: Boolean,
     repeatMode: String,
     onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit
+    onCycleRepeat: () -> Unit,
+    onOpenQueue: () -> Unit
 ) {
     val duration = track.duration.coerceAtLeast(1L)
     Column(
@@ -1686,6 +1708,9 @@ private fun FullPlayerScreen(
             Spacer(Modifier.weight(1f))
             Text("TOCANDO AGORA", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = onOpenQueue) {
+                Icon(Icons.Rounded.QueueMusic, contentDescription = "Abrir fila", tint = Accent)
+            }
             OverflowActionsMenu(
                 actions = listOf(
                     (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite,
