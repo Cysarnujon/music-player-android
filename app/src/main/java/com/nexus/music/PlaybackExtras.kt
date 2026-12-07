@@ -4,6 +4,9 @@ import android.content.Context
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import java.io.File
+import android.provider.OpenableColumns
+import android.util.LruCache
+import kotlin.math.pow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -86,6 +89,35 @@ object PlaybackHistoryStore {
     fun clear(context: Context) {
         context.getSharedPreferences(EXTRAS_PREFS, Context.MODE_PRIVATE)
             .edit().remove("history").apply()
+    }
+}
+
+object ReplayGainReader {
+    private val cache = LruCache<Long, Float>(512)
+
+    suspend fun volume(context: Context, track: MusicTrack): Float = withContext(Dispatchers.IO) {
+        cache.get(track.id)?.let { return@withContext it }
+        val extension = runCatching {
+            context.contentResolver.query(track.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.substringAfterLast('.', "mp3") else "mp3"
+            } ?: "mp3"
+        }.getOrDefault("mp3").takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
+        val temp = runCatching { File.createTempFile("nexus-gain-", ".$extension", context.cacheDir) }.getOrNull()
+            ?: return@withContext 1f
+        val result = try {
+            context.contentResolver.openInputStream(track.uri)?.use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@withContext 1f
+            runCatching {
+                val raw = AudioFileIO.read(temp).tag?.getFirst(FieldKey.REPLAYGAIN_TRACK_GAIN).orEmpty()
+                val db = Regex("-?\\d+(?:\\.\\d+)?").find(raw)?.value?.toDoubleOrNull()
+                db?.let { 10.0.pow(it / 20.0).toFloat().coerceIn(0.5f, 1f) } ?: 1f
+            }.getOrDefault(1f)
+        } finally {
+            temp.delete()
+        }
+        cache.put(track.id, result)
+        result
     }
 }
 
