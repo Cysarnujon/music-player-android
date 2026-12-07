@@ -32,6 +32,7 @@ class MusicPlaybackService : MediaSessionService() {
     private var activePlayer: ExoPlayer? = null
     private var standbyPlayer: ExoPlayer? = null
     private var activeListener: Player.Listener? = null
+    private var listenerPlayer: ExoPlayer? = null
     private var crossfadeJob: Job? = null
     private var crossfadeLoop: Job? = null
     private var transitionInProgress = false
@@ -65,7 +66,7 @@ class MusicPlaybackService : MediaSessionService() {
             .build()
 
     private fun attachActiveListener(player: ExoPlayer) {
-        activeListener?.let { activePlayer?.removeListener(it) }
+        activeListener?.let { listener -> listenerPlayer?.removeListener(listener) }
         val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (activePlayer === player) PlaybackAudioSession.sessionId.intValue = audioSessionId
@@ -73,7 +74,11 @@ class MusicPlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (activePlayer !== player) return
-                if (!transitionInProgress) discardStandby()
+                if (transitionInProgress && reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                    crossfadeJob?.cancel()
+                } else if (!transitionInProgress) {
+                    discardStandby()
+                }
                 MusicWidgetProvider.updateWidgets(
                     this@MusicPlaybackService,
                     mediaItem?.mediaMetadata?.title?.toString(),
@@ -104,21 +109,25 @@ class MusicPlaybackService : MediaSessionService() {
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && !transitionInProgress && activePlayer === player) {
-                    discardStandby()
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && activePlayer === player) {
+                    if (transitionInProgress) crossfadeJob?.cancel() else discardStandby()
                 }
             }
         }
         activeListener = listener
+        listenerPlayer = player
         player.addListener(listener)
         PlaybackAudioSession.sessionId.intValue = player.audioSessionId
+        val metadata = player.currentMediaItem?.mediaMetadata
+        MusicWidgetProvider.updateWidgets(this, metadata?.title?.toString(), metadata?.artist?.toString(), player.isPlaying)
     }
 
     private fun updateCrossfadeState() {
         val outgoing = activePlayer ?: return
         val preferences = getSharedPreferences("nexus_music_crossfade", MODE_PRIVATE)
         val enabled = preferences.getBoolean("enabled", false)
-        if (!enabled || !outgoing.isPlaying || outgoing.repeatMode == Player.REPEAT_MODE_ONE ||
+        val stopAfterCurrent = getSharedPreferences("nexus_music_extras", MODE_PRIVATE).getBoolean("stop_after_current", false)
+        if (!enabled || stopAfterCurrent || !outgoing.isPlaying || outgoing.repeatMode == Player.REPEAT_MODE_ONE ||
             transitionInProgress || outgoing.mediaItemCount < 2
         ) {
             if (!enabled) discardStandby()
@@ -149,6 +158,9 @@ class MusicPlaybackService : MediaSessionService() {
         if (nextIndex !in 0 until outgoing.mediaItemCount) return
         val incoming = runCatching { buildPlayer(handleAudioFocus = false) }.getOrNull() ?: return
         incoming.volume = 0f
+        incoming.repeatMode = outgoing.repeatMode
+        incoming.shuffleModeEnabled = outgoing.shuffleModeEnabled
+        incoming.setPlaybackParameters(outgoing.playbackParameters)
         val items = (0 until outgoing.mediaItemCount).map(outgoing::getMediaItemAt)
         runCatching {
             incoming.setMediaItems(items, nextIndex, 0L)
