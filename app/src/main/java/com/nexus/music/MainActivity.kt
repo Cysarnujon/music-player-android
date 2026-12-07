@@ -2,6 +2,7 @@ package com.nexus.music
 
 import android.Manifest
 import android.content.ContentUris
+import android.database.ContentObserver
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,6 +10,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Bundle
 import android.widget.Toast
 import android.util.LruCache
@@ -27,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -190,6 +194,7 @@ private fun NexusMusicApp() {
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var stopAfterCurrent by rememberSaveable { mutableStateOf(false) }
     var sleepTimerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var mediaStoreRefreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     BackHandler(enabled = drawerState.isOpen || sideDestination != null || showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
         when {
@@ -304,6 +309,31 @@ private fun NexusMusicApp() {
 
     LaunchedEffect(Unit) {
         if (permissionGranted) refreshLibrary() else { libraryLoading = false; permissionLauncher.launch(audioPermission()) }
+    }
+
+    DisposableEffect(context, permissionGranted) {
+        if (!permissionGranted) {
+            onDispose { }
+        } else {
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    mediaStoreRefreshJob?.cancel()
+                    mediaStoreRefreshJob = coroutineScope.launch {
+                        kotlinx.coroutines.delay(900L)
+                        refreshLibrary()
+                    }
+                }
+            }
+            context.contentResolver.registerContentObserver(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            onDispose {
+                mediaStoreRefreshJob?.cancel()
+                context.contentResolver.unregisterContentObserver(observer)
+            }
+        }
     }
 
     LaunchedEffect(player, queueTracks, currentTrack) {
@@ -1467,6 +1497,15 @@ private fun CollectionScreen(
     val pagedMusic = musicPagingFlow.collectAsLazyPagingItems()
     var category by rememberSaveable { mutableStateOf("Músicas") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBulkPlaylistDialog by remember { mutableStateOf(false) }
+    val selectedTracksForBatch = remember(tracks, selectedTrackIds) {
+        tracks.filter { it.id in selectedTrackIds }
+    }
+    fun toggleTrackSelection(track: MusicTrack) {
+        selectedTrackIds = if (track.id in selectedTrackIds) selectedTrackIds - track.id
+        else selectedTrackIds + track.id
+    }
     LaunchedEffect(requestedCategory, requestedGroup) {
         category = requestedCategory
         val relatedQuery = requestedGroup
@@ -1482,11 +1521,13 @@ private fun CollectionScreen(
 
     LaunchedEffect(category, searchQuery, selectedGroup) {
         visibleTrackCount = 100
+        selectedTrackIds = emptySet()
         libraryListState.scrollToItem(0)
     }
 
-    BackHandler(enabled = selectedGroup != null) {
-        selectedGroup = null
+    BackHandler(enabled = selectedGroup != null || selectedTrackIds.isNotEmpty()) {
+        if (selectedTrackIds.isNotEmpty()) selectedTrackIds = emptySet()
+        else selectedGroup = null
     }
 
     val searchableTracks = remember(tracks) {
@@ -1592,6 +1633,28 @@ private fun CollectionScreen(
                 )
             }
             OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
+        }
+        if (selectedTrackIds.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF293322)).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("${selectedTrackIds.size} selecionadas", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    selectedTracksForBatch.filter { it.id !in favoriteIds }.forEach(onToggleFavorite)
+                    selectedTrackIds = emptySet()
+                }) { Text("Favoritar", color = Accent, fontSize = 11.sp) }
+                TextButton(onClick = { showBulkPlaylistDialog = true }) { Text("Playlist", color = Accent, fontSize = 11.sp) }
+                TextButton(onClick = {
+                    selectedTracksForBatch.firstOrNull()?.let { onPlay(it, selectedTracksForBatch) }
+                    selectedTrackIds = emptySet()
+                }) { Text("Tocar", color = Accent, fontSize = 11.sp) }
+                IconButton(onClick = { selectedTrackIds = emptySet() }) {
+                    Icon(Icons.Rounded.Close, "Cancelar seleção", tint = Color.White)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
         Spacer(Modifier.height(12.dp))
         Row(
@@ -1768,7 +1831,10 @@ private fun CollectionScreen(
                                         track, favoriteIds, playlists,
                                         { selectedTrack -> onPlay(selectedTrack, tracks) },
                                         onToggleFavorite, onAddToPlaylist, onEditMetadata,
-                                        track.id == currentTrackId, isPlaying
+                                        track.id == currentTrackId, isPlaying,
+                                        selectionMode = selectedTrackIds.isNotEmpty(),
+                                        isSelected = track.id in selectedTrackIds,
+                                        onToggleSelection = ::toggleTrackSelection
                                     )
                                 }
                             }
@@ -1830,7 +1896,10 @@ private fun CollectionScreen(
                                     track, favoriteIds, playlists,
                                     { selectedTrack -> onPlay(selectedTrack, tracks) },
                                     onToggleFavorite, onAddToPlaylist, onEditMetadata,
-                                    track.id == currentTrackId, isPlaying
+                                    track.id == currentTrackId, isPlaying,
+                                        selectionMode = selectedTrackIds.isNotEmpty(),
+                                        isSelected = track.id in selectedTrackIds,
+                                        onToggleSelection = ::toggleTrackSelection
                                 )
                             }
                         }
@@ -1865,7 +1934,15 @@ private fun CollectionScreen(
                                 key = { "detail_${selectedGroup}_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                CollectionTrackRow(track, favoriteIds, playlists, { selectedTrack -> onPlay(selectedTrack, selectedGroupTracks) }, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                                CollectionTrackRow(
+                                    track, favoriteIds, playlists,
+                                    { selectedTrack -> onPlay(selectedTrack, selectedGroupTracks) },
+                                    onToggleFavorite, onAddToPlaylist, onEditMetadata,
+                                    track.id == currentTrackId, isPlaying,
+                                    selectionMode = selectedTrackIds.isNotEmpty(),
+                                    isSelected = track.id in selectedTrackIds,
+                                    onToggleSelection = ::toggleTrackSelection
+                                )
                             }
                         } else {
                             items(
@@ -1873,7 +1950,15 @@ private fun CollectionScreen(
                                 key = { "track_${it.id}" },
                                 contentType = { "track" }
                             ) { track ->
-                                CollectionTrackRow(track, favoriteIds, playlists, { selectedTrack -> onPlay(selectedTrack, displayTracks) }, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                                CollectionTrackRow(
+                                    track, favoriteIds, playlists,
+                                    { selectedTrack -> onPlay(selectedTrack, displayTracks) },
+                                    onToggleFavorite, onAddToPlaylist, onEditMetadata,
+                                    track.id == currentTrackId, isPlaying,
+                                    selectionMode = selectedTrackIds.isNotEmpty(),
+                                    isSelected = track.id in selectedTrackIds,
+                                    onToggleSelection = ::toggleTrackSelection
+                                )
                             }
                         }
                     }
@@ -1891,6 +1976,25 @@ private fun CollectionScreen(
             }
         }
     }
+    if (showBulkPlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { showBulkPlaylistDialog = false },
+            title = { Text("Adicionar seleção à playlist") },
+            text = {
+                Column {
+                    if (playlists.isEmpty()) Text("Crie uma playlist antes de adicionar músicas.")
+                    playlists.keys.forEach { name ->
+                        TextButton(onClick = {
+                            selectedTracksForBatch.forEach { onAddToPlaylist(name, it) }
+                            selectedTrackIds = emptySet()
+                            showBulkPlaylistDialog = false
+                        }) { Text(name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBulkPlaylistDialog = false }) { Text("Fechar") } }
+        )
+    }
 }
 
 @Composable
@@ -1898,13 +2002,19 @@ private fun CollectionTrackRow(
     track: MusicTrack, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onPlay: (MusicTrack) -> Unit, onToggleFavorite: (MusicTrack) -> Unit,
     onAddToPlaylist: (String, MusicTrack) -> Unit, onEditMetadata: (MusicTrack) -> Unit,
-    isCurrentTrack: Boolean = false, isPlaying: Boolean = false
+    isCurrentTrack: Boolean = false, isPlaying: Boolean = false,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelection: (MusicTrack) -> Unit = {}
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(if (isCurrentTrack) Color(0xFF293322) else SurfaceDark)
-            .clickable { onPlay(track) }.padding(12.dp),
+            .background(if (isSelected || isCurrentTrack) Color(0xFF293322) else SurfaceDark)
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelection(track) else onPlay(track) },
+                onLongClick = { onToggleSelection(track) }
+            ).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote)
@@ -1913,7 +2023,15 @@ private fun CollectionTrackRow(
             if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Text("${track.artist} • ${track.album}", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
+        if (selectionMode) {
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onToggleSelection(track) },
+                colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = Muted)
+            )
+        } else {
+            Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
+        }
         OverflowActionsMenu(actions = listOf(
             "Reproduzir agora" to { onPlay(track) },
             "Editar metadados" to { onEditMetadata(track) },
