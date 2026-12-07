@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -226,7 +227,8 @@ object RemoteMusicRepository {
 @Composable
 fun RemoteServerScreen(
     modifier: Modifier = Modifier,
-    onPlay: (MusicTrack, List<MusicTrack>) -> Unit
+    onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
+    onDownload: (MusicTrack) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var provider by rememberSaveable { mutableStateOf("Subsonic/Navidrome") }
@@ -337,6 +339,9 @@ fun RemoteServerScreen(
                     Column(Modifier.weight(1f)) {
                         Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         Text("${track.artist} · ${track.album}", color = Color(0xFF9298A5), fontSize = 11.sp, maxLines = 1)
+                    }
+                    IconButton(onClick = { onDownload(track) }) {
+                        Icon(Icons.Rounded.CloudDownload, "Baixar para ouvir offline", tint = Color(0xFF9298A5))
                     }
                     IconButton(onClick = { onPlay(track, results) }) {
                         Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Color(0xFFB6F36B))
