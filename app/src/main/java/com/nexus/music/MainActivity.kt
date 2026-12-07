@@ -684,6 +684,22 @@ private fun NexusMusicApp() {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                    label = { Text("Áudio espacial") },
+                    selected = sideDestination == "Espacial",
+                    onClick = { sideDestination = "Espacial"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.BlurOn, contentDescription = null) },
+                    label = { Text("Crossfade") },
+                    selected = sideDestination == "Crossfade",
+                    onClick = { sideDestination = "Crossfade"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.History, contentDescription = null) },
                     label = { Text("Histórico e estatísticas") },
                     selected = sideDestination == "Histórico",
@@ -792,6 +808,10 @@ private fun NexusMusicApp() {
         ) { padding ->
             if (sideDestination == "Equalizador") {
                 EqualizerScreen(Modifier.padding(padding).fillMaxSize())
+            } else if (sideDestination == "Espacial") {
+                SpatialAudioScreen(Modifier.padding(padding).fillMaxSize())
+            } else if (sideDestination == "Crossfade") {
+                CrossfadeSettingsScreen(Modifier.padding(padding).fillMaxSize())
             } else if (sideDestination == "Histórico") {
                 PlaybackStatsScreen(
                     modifier = Modifier.padding(padding),
