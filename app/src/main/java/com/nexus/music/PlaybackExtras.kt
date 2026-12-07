@@ -309,33 +309,34 @@ fun PlaybackStatsScreen(
             }
             TextButton(onClick = onClear, enabled = entries.isNotEmpty()) { Text("Limpar", color = ExtrasAccent) }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard("Reproduções", entries.size.toString(), Modifier.weight(1f))
-            StatCard("Faixas únicas", entries.map { it.trackId }.distinct().size.toString(), Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("Mais reproduzidas", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        if (topTracks.isEmpty()) Text("Seu histórico aparecerá aqui conforme você ouvir músicas.", color = ExtrasMuted, fontSize = 12.sp)
-        else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(topTracks) { (entry, count) ->
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(entry.title, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(entry.artist, color = ExtrasMuted, fontSize = 11.sp, maxLines = 1)
-                    }
-                    Text("$count vezes", color = ExtrasAccent, fontSize = 11.sp)
+        Spacer(Modifier.height(12.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatCard("Reproduções", entries.size.toString(), Modifier.weight(1f))
+                    StatCard("Faixas únicas", entries.map { it.trackId }.distinct().size.toString(), Modifier.weight(1f))
                 }
             }
-        }
-        Spacer(Modifier.height(18.dp))
-        Text("Tocadas recentemente", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            item {
+                Text("Mais reproduzidas", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (topTracks.isEmpty()) {
+                item { Text("Seu histórico aparecerá aqui conforme você ouvir músicas.", color = ExtrasMuted, fontSize = 12.sp) }
+            } else {
+                items(topTracks) { (entry, count) ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface).padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.title, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(entry.artist, color = ExtrasMuted, fontSize = 11.sp, maxLines = 1)
+                        }
+                        Text("$count vezes", color = ExtrasAccent, fontSize = 11.sp)
+                    }
+                }
+            }
+            item { Text("Tocadas recentemente", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
             items(entries.take(30)) { entry ->
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ExtrasSurface).padding(11.dp)) {
                     Text(entry.title, color = Color.White, fontSize = 13.sp, maxLines = 1)
