@@ -32,6 +32,25 @@ class MusicPlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 PlaybackAudioSession.sessionId.intValue = audioSessionId
             }
+
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                MusicWidgetProvider.updateWidgets(
+                    this@MusicPlaybackService,
+                    mediaItem?.mediaMetadata?.title?.toString(),
+                    mediaItem?.mediaMetadata?.artist?.toString(),
+                    player.isPlaying
+                )
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                val metadata = player.currentMediaItem?.mediaMetadata
+                MusicWidgetProvider.updateWidgets(
+                    this@MusicPlaybackService,
+                    metadata?.title?.toString(),
+                    metadata?.artist?.toString(),
+                    isPlaying
+                )
+            }
         })
         mediaSession = MediaSession.Builder(this, player).build()
     }
