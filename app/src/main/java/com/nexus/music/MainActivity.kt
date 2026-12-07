@@ -179,6 +179,13 @@ private fun NexusMusicApp() {
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
+    var historyEntries by remember { mutableStateOf(PlaybackHistoryStore.entries(context)) }
+    var playbackSpeed by rememberSaveable {
+        mutableFloatStateOf(context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f))
+    }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var stopAfterCurrent by rememberSaveable { mutableStateOf(false) }
+    var sleepTimerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     BackHandler(enabled = drawerState.isOpen || sideDestination != null || showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
         when {
@@ -297,6 +304,8 @@ private fun NexusMusicApp() {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
         currentTrack = selectedTrack
+        PlaybackHistoryStore.record(context, selectedTrack)
+        historyEntries = PlaybackHistoryStore.entries(context)
         playbackPosition = startPositionMs.coerceAtLeast(0L)
         player?.let { controller ->
             val mediaItems = queueTracks.map { track ->
@@ -356,6 +365,45 @@ private fun NexusMusicApp() {
         }
     }
 
+    LaunchedEffect(player, playbackSpeed) {
+        player?.setPlaybackSpeed(playbackSpeed)
+    }
+
+    fun cyclePlaybackSpeed() {
+        playbackSpeed = when (playbackSpeed) {
+            0.75f -> 1f
+            1f -> 1.25f
+            1.25f -> 1.5f
+            1.5f -> 2f
+            else -> 0.75f
+        }
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE)
+            .edit().putFloat("playback_speed", playbackSpeed).apply()
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        sleepTimerJob?.cancel()
+        stopAfterCurrent = false
+        sleepTimerJob = coroutineScope.launch {
+            kotlinx.coroutines.delay(minutes * 60_000L)
+            player?.pause()
+            sleepTimerJob = null
+            Toast.makeText(context, "Temporizador finalizado", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun stopAfterCurrentTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        stopAfterCurrent = true
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        stopAfterCurrent = false
+    }
+
     LaunchedEffect(player, repeatMode) {
         player?.repeatMode = when (repeatMode) {
             "all" -> Player.REPEAT_MODE_ALL
@@ -364,7 +412,7 @@ private fun NexusMusicApp() {
         }
     }
 
-    DisposableEffect(player, tracks, currentTrack, queueTracks, queueIndex, repeatMode) {
+    DisposableEffect(player, tracks, currentTrack, queueTracks, queueIndex, repeatMode, stopAfterCurrent) {
         val activePlayer = player
         if (activePlayer == null) {
             onDispose { }
@@ -378,9 +426,18 @@ private fun NexusMusicApp() {
                     val transitionedId = mediaItem?.mediaId ?: return
                     val index = queueTracks.indexOfFirst { it.id.toString() == transitionedId }
                     if (index >= 0) {
+                        val transitionedTrack = queueTracks[index]
+                        if (currentTrack?.id != transitionedTrack.id) {
+                            PlaybackHistoryStore.record(context, transitionedTrack)
+                            historyEntries = PlaybackHistoryStore.entries(context)
+                        }
                         queueIndex = index
-                        currentTrack = queueTracks[index]
+                        currentTrack = transitionedTrack
                         playbackPosition = 0L
+                        if (stopAfterCurrent) {
+                            activePlayer.pause()
+                            stopAfterCurrent = false
+                        }
                     }
                 }
 
@@ -487,6 +544,14 @@ private fun NexusMusicApp() {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                    label = { Text("Histórico e estatísticas") },
+                    selected = sideDestination == "Histórico",
+                    onClick = { sideDestination = "Histórico"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
                     label = { Text("Biblioteca") },
                     selected = sideDestination == "Biblioteca" || (sideDestination == null && selectedTab == "Biblioteca"),
@@ -563,6 +628,22 @@ private fun NexusMusicApp() {
         ) { padding ->
             if (sideDestination == "Equalizador") {
                 EqualizerScreen(Modifier.padding(padding).fillMaxSize())
+            } else if (sideDestination == "Histórico") {
+                PlaybackStatsScreen(
+                    modifier = Modifier.padding(padding),
+                    entries = historyEntries,
+                    onClear = {
+                        PlaybackHistoryStore.clear(context)
+                        historyEntries = emptyList()
+                    }
+                )
+            } else if (sideDestination == "Letras" && currentTrack != null) {
+                LyricsScreen(
+                    track = currentTrack!!,
+                    position = playbackPosition,
+                    modifier = Modifier.padding(padding),
+                    onBack = { sideDestination = null }
+                )
             } else if (sideDestination == "Fila") {
                 QueueScreen(
                     modifier = Modifier.padding(padding),
@@ -592,7 +673,11 @@ private fun NexusMusicApp() {
                     repeatMode = repeatMode,
                     onToggleShuffle = ::toggleShuffle,
                     onCycleRepeat = ::cycleRepeatMode,
-                    onOpenQueue = { sideDestination = "Fila" }
+                    onOpenQueue = { sideDestination = "Fila" },
+                    playbackSpeed = playbackSpeed,
+                    onCycleSpeed = ::cyclePlaybackSpeed,
+                    onOpenLyrics = { sideDestination = "Letras" },
+                    onOpenSleepTimer = { showSleepTimerDialog = true }
                 )
             } else saveableStateHolder.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
@@ -644,6 +729,36 @@ private fun NexusMusicApp() {
                 )
                 }
             }
+        }
+        if (showSleepTimerDialog) {
+            AlertDialog(
+                onDismissRequest = { showSleepTimerDialog = false },
+                title = { Text("Temporizador de desligamento") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Escolha quando o Nexus Music deve pausar a reprodução.")
+                        listOf(5, 10, 15, 30, 45, 60).chunked(3).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                row.forEach { minutes ->
+                                    OutlinedButton(
+                                        onClick = { startSleepTimer(minutes); showSleepTimerDialog = false },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("$minutes min") }
+                                }
+                            }
+                        }
+                        TextButton(onClick = { stopAfterCurrentTrack(); showSleepTimerDialog = false }) {
+                            Text("Ao terminar esta música")
+                        }
+                        TextButton(onClick = { cancelSleepTimer(); showSleepTimerDialog = false }) {
+                            Text("Cancelar temporizador")
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSleepTimerDialog = false }) { Text("Fechar") }
+                }
+            )
         }
       }
     }
@@ -1946,7 +2061,11 @@ private fun FullPlayerScreen(
     repeatMode: String,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
-    onOpenQueue: () -> Unit
+    onOpenQueue: () -> Unit,
+    playbackSpeed: Float,
+    onCycleSpeed: () -> Unit,
+    onOpenLyrics: () -> Unit,
+    onOpenSleepTimer: () -> Unit
 ) {
     val duration = track.duration.coerceAtLeast(1L)
     Column(
@@ -1965,6 +2084,9 @@ private fun FullPlayerScreen(
             OverflowActionsMenu(
                 actions = listOf(
                     (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite,
+                    "Letras sincronizadas" to onOpenLyrics,
+                    "Velocidade: ${playbackSpeed}x" to onCycleSpeed,
+                    "Temporizador de desligamento" to onOpenSleepTimer,
                     "Fechar player" to onClose
                 )
             )
