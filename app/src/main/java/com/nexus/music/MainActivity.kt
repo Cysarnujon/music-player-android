@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
@@ -105,6 +106,13 @@ data class MusicTrack(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         setContent { NexusMusicApp() }
     }
 }
@@ -478,14 +486,41 @@ private fun NexusMusicApp() {
                     modifier = Modifier.padding(horizontal = 12.dp),
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
+                    label = { Text("Biblioteca") },
+                    selected = sideDestination == "Biblioteca" || (sideDestination == null && selectedTab == "Biblioteca"),
+                    onClick = {
+                        sideDestination = null
+                        navigateToTab("Biblioteca")
+                        coroutineScope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                    label = { Text("Editor") },
+                    selected = sideDestination == null && selectedTab == "Editor",
+                    onClick = {
+                        sideDestination = null
+                        navigateToTab("Editor")
+                        coroutineScope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
             }
         }
       ) {
         Scaffold(
             containerColor = Background,
+            contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 if (!showFullPlayer) Row(
-                    Modifier.fillMaxWidth().height(52.dp).background(Background).padding(horizontal = 8.dp),
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                        .height(52.dp).background(Background).padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
@@ -511,27 +546,17 @@ private fun NexusMusicApp() {
                         )
                     }
                     NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
-                        listOf("Início", "Biblioteca", "Playlists", "Editor").forEach { tab ->
-                            val icon = when (tab) {
-                                "Início" -> Icons.Rounded.Home
-                                "Biblioteca" -> Icons.Rounded.LibraryMusic
-                                "Playlists" -> Icons.Rounded.QueueMusic
-                                else -> Icons.Rounded.Edit
-                            }
-                            NavigationBarItem(
-                                selected = selectedTab == tab,
-                                onClick = {
-                                    navigateToTab(tab)
-                                },
-                                icon = { Icon(icon, contentDescription = tab) },
-                                label = { Text(tab, fontSize = 10.sp) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Accent, selectedTextColor = Accent,
-                                    indicatorColor = Color(0xFF293322), unselectedIconColor = Muted,
-                                    unselectedTextColor = Muted
-                                )
+                        NavigationBarItem(
+                            selected = selectedTab == "Início",
+                            onClick = { navigateToTab("Início") },
+                            icon = { Icon(Icons.Rounded.Home, contentDescription = "Início") },
+                            label = { Text("Início", fontSize = 10.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Accent, selectedTextColor = Accent,
+                                indicatorColor = Color(0xFF293322), unselectedIconColor = Muted,
+                                unselectedTextColor = Muted
                             )
-                        }
+                        )
                     }
                 }
             }
@@ -977,13 +1002,34 @@ private fun HomeScreen(
                     .map { (track, _) -> track }
                     .toList()
                 val lists = playlists.keys.filter { it.contains(query, ignoreCase = true) }
-                val groups = listOf(
-                    "Artistas" to music.groupBy { it.artist.ifBlank { "Artista desconhecido" } },
-                    "Álbuns" to music.groupBy { it.album.ifBlank { "Álbum desconhecido" } },
-                    "Gêneros" to music.groupBy { it.genre.ifBlank { "Gênero não informado" } },
-                    "Ano" to music.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-                ).flatMap { (type, grouped) ->
-                    grouped.entries.map { Triple(type, it.key, it.value) }
+                val artistMatches = music.filter { it.artist.contains(query, ignoreCase = true) }
+                val albumMatches = music.filter { it.album.contains(query, ignoreCase = true) }
+                val genreMatches = music.filter { it.genre.contains(query, ignoreCase = true) }
+                val yearMatches = music.filter { it.year > 0 && it.year.toString().contains(query) }
+
+                val seedTracks = listOf(artistMatches, albumMatches, genreMatches, yearMatches)
+                    .flatten().distinctBy { it.id }.ifEmpty { music }
+
+                val groups = buildList {
+                    if (artistMatches.isNotEmpty()) {
+                        // One result for the searched artist, even when their songs have several feat credits.
+                        add(Triple("Artistas", query, artistMatches))
+                    } else {
+                        seedTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }
+                            .forEach { (name, related) -> add(Triple("Artistas", name, related)) }
+                    }
+
+                    val albumsToShow = if (albumMatches.isNotEmpty()) albumMatches else seedTracks
+                    albumsToShow.groupBy { it.album.ifBlank { "Álbum desconhecido" } }
+                        .forEach { (name, related) -> add(Triple("Álbuns", name, related)) }
+
+                    val genresToShow = if (genreMatches.isNotEmpty()) genreMatches else seedTracks
+                    genresToShow.groupBy { it.genre.ifBlank { "Gênero não informado" } }
+                        .forEach { (name, related) -> add(Triple("Gêneros", name, related)) }
+
+                    val yearsToShow = if (yearMatches.isNotEmpty()) yearMatches else seedTracks
+                    yearsToShow.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
+                        .forEach { (name, related) -> add(Triple("Ano", name, related)) }
                 }.sortedWith(compareBy<Triple<String, String, List<MusicTrack>>> {
                     listOf("Artistas", "Álbuns", "Gêneros", "Ano").indexOf(it.first)
                 }.thenBy { it.second.lowercase() })
@@ -1080,7 +1126,7 @@ private fun HomeScreen(
                         if (!searchLoading && totalSearchResults == 0) {
                             Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                         }
-                        matchingGroups.forEach { (type, name, groupTracks) ->
+                        matchingGroups.take(visibleSearchResults).forEach { (type, name, groupTracks) ->
                             Row(
                                 Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark)
@@ -1314,7 +1360,7 @@ private fun CollectionScreen(
         if (group == null) emptyList() else tracks.filter { track ->
             when (category) {
                 "Álbuns" -> track.album.ifBlank { "Álbum desconhecido" } == group
-                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" } == group
+                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" }.contains(group, ignoreCase = true)
                 "Gêneros" -> track.genre.ifBlank { "Gênero não informado" } == group
                 "Ano" -> (if (track.year > 0) track.year.toString() else "Ano não informado") == group
                 "Pastas" -> track.folder.ifBlank { "Pasta desconhecida" } == group
@@ -1914,7 +1960,8 @@ private fun FullPlayerScreen(
 ) {
     val duration = track.duration.coerceAtLeast(1L)
     Column(
-        Modifier.fillMaxSize().background(Background).padding(horizontal = 24.dp, vertical = 18.dp),
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+            .background(Background).padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
