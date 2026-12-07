@@ -109,7 +109,7 @@ object ReplayGainReader {
                 temp.outputStream().use { output -> input.copyTo(output) }
             } ?: return@withContext 1f
             runCatching {
-                val raw = AudioFileIO.read(temp).tag?.getFirst(FieldKey.REPLAYGAIN_TRACK_GAIN).orEmpty()
+                val raw = AudioFileIO.read(temp).tag?.getFirst("REPLAYGAIN_TRACK_GAIN").orEmpty()
                 val db = Regex("-?\\d+(?:\\.\\d+)?").find(raw)?.value?.toDoubleOrNull()
                 db?.let { 10.0.pow(it / 20.0).toFloat().coerceIn(0.5f, 1f) } ?: 1f
             }.getOrDefault(1f)
