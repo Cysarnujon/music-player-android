@@ -12,15 +12,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
-private val BackupBackground = Color(0xFF0B0D12)
-private val BackupSurface = Color(0xFF171A22)
-private val BackupAccent = Color(0xFFB6F36B)
-private val BackupMuted = Color(0xFF9298A5)
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+
+private val BackupBackground = Color(0xFF0B0D12)
+private val BackupSurface = Color(0xFF171A22)
+private val BackupAccent = Color(0xFFB6F36B)
+private val BackupMuted = Color(0xFF9298A5)
 
 object NexusBackup {
     private val preferenceFiles = listOf(
