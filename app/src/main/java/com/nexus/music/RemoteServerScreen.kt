@@ -231,7 +231,7 @@ fun RemoteServerScreen(
     var provider by rememberSaveable { mutableStateOf("Subsonic/Navidrome") }
     var baseUrl by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
