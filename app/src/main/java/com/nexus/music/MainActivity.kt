@@ -2191,6 +2191,38 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
         })
     }
 
+    val profileScope = rememberCoroutineScope()
+    var profileMessage by remember { mutableStateOf<String?>(null) }
+    val autoEqProfileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) profileScope.launch {
+            val raw = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Não foi possível abrir o arquivo.")
+                }
+            }.getOrElse {
+                profileMessage = "Falha ao ler o perfil: ${it.message}"
+                return@launch
+            }
+            val profile = AutoEqProfileParser.parse(raw)
+            if (profile == null) {
+                profileMessage = "Formato não reconhecido. Importe um arquivo AutoEQ GraphicEQ ou APO com filtros PK."
+            } else if (equalizer == null || bandCount == 0) {
+                profileMessage = "Inicie uma música para conectar o equalizador do aparelho."
+            } else {
+                val frequencies = List(bandCount) { index ->
+                    runCatching { equalizer.getCenterFreq(index.toShort()).toDouble() / 1000.0 }.getOrDefault(1000.0)
+                }
+                levels = AutoEqProfileParser.gainsForFrequencies(profile, frequencies)
+                    .map { it.coerceIn(minLevel, maxLevel) }
+                enabled = true
+                profileMessage = "Perfil ${profile.name} aplicado às ${bandCount} bandas disponíveis. A adaptação depende do equalizador do aparelho."
+            }
+        }
+    }
+
     LaunchedEffect(enabled) {
         preferences.edit().putBoolean("enabled", enabled).apply()
     }
@@ -2224,7 +2256,13 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp)) {
         Text("Equalizador", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Text("Ajuste as frequências de áudio disponíveis no aparelho", color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { autoEqProfileLauncher.launch(arrayOf("text/plain", "application/octet-stream")) },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Importar perfil AutoEQ") }
+        profileMessage?.let { Text(it, color = Muted, fontSize = 11.sp) }
+        Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Equalizador", color = Color.White, fontWeight = FontWeight.SemiBold)
