@@ -139,6 +139,7 @@ private fun NexusMusicApp() {
     val saveableStateHolder = rememberSaveableStateHolder()
     val tabBackStack = remember { mutableStateListOf("Início") }
     var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
+    var requestedCollectionGroup by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedTab) {
         if (selectedTab == "Online") {
             selectedTab = "Início"
@@ -575,7 +576,7 @@ private fun NexusMusicApp() {
                     tracks = tracks,
                     playlists = playlists,
                     currentTrack = currentTrack,
-                    onOpenCollection = { category -> requestedCollectionCategory = category; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
+                    onOpenCollection = { category, group -> requestedCollectionCategory = category; requestedCollectionGroup = group; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null
@@ -592,6 +593,7 @@ private fun NexusMusicApp() {
                     favoriteIds = favoriteIds,
                     playlists = playlists,
                     requestedCategory = requestedCollectionCategory,
+                    requestedGroup = requestedCollectionGroup,
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
@@ -942,7 +944,7 @@ private fun HomeScreen(
     tracks: List<MusicTrack>,
     playlists: Map<String, Set<Long>>,
     currentTrack: MusicTrack?,
-    onOpenCollection: (String) -> Unit,
+    onOpenCollection: (String, String) -> Unit,
     onOpenPlaylists: (String?) -> Unit,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     loadingProgress: Int? = null
@@ -953,6 +955,7 @@ private fun HomeScreen(
         tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
     }
     var matchingTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var matchingGroups by remember { mutableStateOf<List<Triple<String, String, List<MusicTrack>>>>(emptyList()) }
     var matchingPlaylists by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var visibleSearchResults by remember(query) { mutableIntStateOf(20) }
@@ -961,6 +964,7 @@ private fun HomeScreen(
     LaunchedEffect(query, searchableTracks, playlists) {
         if (query.length < 2) {
             matchingTracks = emptyList()
+            matchingGroups = emptyList()
             matchingPlaylists = emptyList()
             searchLoading = false
         } else {
@@ -973,15 +977,26 @@ private fun HomeScreen(
                     .map { (track, _) -> track }
                     .toList()
                 val lists = playlists.keys.filter { it.contains(query, ignoreCase = true) }
-                music to lists
+                val groups = listOf(
+                    "Artistas" to music.groupBy { it.artist.ifBlank { "Artista desconhecido" } },
+                    "Álbuns" to music.groupBy { it.album.ifBlank { "Álbum desconhecido" } },
+                    "Gêneros" to music.groupBy { it.genre.ifBlank { "Gênero não informado" } },
+                    "Ano" to music.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
+                ).flatMap { (type, grouped) ->
+                    grouped.entries.map { Triple(type, it.key, it.value) }
+                }.sortedWith(compareBy<Triple<String, String, List<MusicTrack>>> {
+                    listOf("Artistas", "Álbuns", "Gêneros", "Ano").indexOf(it.first)
+                }.thenBy { it.second.lowercase() })
+                music to (lists to groups)
             }
             matchingTracks = result.first
-            matchingPlaylists = result.second
+            matchingPlaylists = result.second.first
+            matchingGroups = result.second.second
             searchLoading = false
         }
     }
 
-    val totalSearchResults = matchingTracks.size + matchingPlaylists.size
+    val totalSearchResults = matchingGroups.size + matchingTracks.size + matchingPlaylists.size
     LaunchedEffect(searchScrollState, visibleSearchResults, totalSearchResults) {
         snapshotFlow { searchScrollState.value }
             .collect { scrollPosition ->
@@ -1065,6 +1080,33 @@ private fun HomeScreen(
                         if (!searchLoading && totalSearchResults == 0) {
                             Text("Nenhum resultado encontrado para “$query”.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                         }
+                        matchingGroups.forEach { (type, name, groupTracks) ->
+                            Row(
+                                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceDark)
+                                    .clickable { onOpenCollection(type, name) }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    when (type) {
+                                        "Artistas" -> Icons.Rounded.Person
+                                        "Álbuns" -> Icons.Rounded.Album
+                                        "Gêneros" -> Icons.Rounded.Category
+                                        else -> Icons.Rounded.CalendarMonth
+                                    }, null, tint = Accent, modifier = Modifier.size(19.dp)
+                                )
+                                Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+                                    Text("$type — $name", color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${groupTracks.size} músicas", color = Muted, fontSize = 10.sp)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                        if (matchingGroups.isNotEmpty()) {
+                            Text("MÚSICAS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
                         matchingTracks.take(visibleSearchResults).forEach { track ->
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
@@ -1079,7 +1121,7 @@ private fun HomeScreen(
                                 Icon(Icons.Rounded.PlayArrow, "Reproduzir", tint = Accent, modifier = Modifier.size(18.dp))
                             }
                         }
-                        matchingPlaylists.take((visibleSearchResults - matchingTracks.size).coerceAtLeast(0)).forEach { name ->
+                        matchingPlaylists.take((visibleSearchResults - matchingTracks.size - matchingGroups.size).coerceAtLeast(0)).forEach { name ->
                             Row(
                                 Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
@@ -1171,6 +1213,7 @@ private fun CollectionScreen(
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
     requestedCategory: String,
+    requestedGroup: String?,
     currentTrackId: Long?,
     isPlaying: Boolean
 ) {
@@ -1193,9 +1236,9 @@ private fun CollectionScreen(
     val pagedMusic = musicPagingFlow.collectAsLazyPagingItems()
     var category by rememberSaveable { mutableStateOf("Músicas") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(requestedCategory) {
+    LaunchedEffect(requestedCategory, requestedGroup) {
         category = requestedCategory
-        selectedGroup = null
+        selectedGroup = requestedGroup
         if (requestedCategory == "Gêneros") onLoadGenres()
     }
     val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano", "Pastas")
