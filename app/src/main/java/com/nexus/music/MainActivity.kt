@@ -576,7 +576,7 @@ private fun NexusMusicApp() {
                     tracks = tracks,
                     playlists = playlists,
                     currentTrack = currentTrack,
-                    onOpenCollection = { category, group -> requestedCollectionCategory = category; requestedCollectionGroup = group; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
+                    onOpenCollection = { category, group -> requestedCollectionCategory = category; requestedCollectionGroup = group.takeIf { it.isNotBlank() }; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null
@@ -1107,7 +1107,7 @@ private fun HomeScreen(
                             Text("MÚSICAS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                         }
-                        matchingTracks.take(visibleSearchResults).forEach { track ->
+                        matchingTracks.take((visibleSearchResults - matchingGroups.size).coerceAtLeast(0)).forEach { track ->
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark).clickable { onPlay(track, matchingTracks) }.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -1147,15 +1147,15 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", Modifier.weight(1f)) { onOpenCollection("Músicas") }
-                    QuickCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", Modifier.weight(1f)) { onOpenCollection("Álbuns") }
+                    QuickCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", Modifier.weight(1f)) { onOpenCollection("Músicas", "") }
+                    QuickCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", Modifier.weight(1f)) { onOpenCollection("Álbuns", "") }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", Modifier.weight(1f)) { onOpenCollection("Artistas") }
-                    QuickCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", Modifier.weight(1f)) { onOpenCollection("Gêneros") }
+                    QuickCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", Modifier.weight(1f)) { onOpenCollection("Artistas", "") }
+                    QuickCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", Modifier.weight(1f)) { onOpenCollection("Gêneros", "") }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano") }
+                    QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano", "") }
                     QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f)) { onOpenPlaylists(null) }
                 }
             }
