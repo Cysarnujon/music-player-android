@@ -148,7 +148,7 @@ class MusicPlaybackService : MediaSessionService() {
         }
         val incoming = standbyPlayer ?: return
         if (remaining <= fadeMs && incoming.playbackState == Player.STATE_READY) {
-            beginCrossfade(outgoing, incoming, fadeMs)
+            beginCrossfade(outgoing, incoming, remaining.coerceAtLeast(250L))
         } else if (remaining <= 250L && incoming.playbackState != Player.STATE_READY) {
             discardStandby()
         }
