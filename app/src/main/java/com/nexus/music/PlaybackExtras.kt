@@ -33,10 +33,10 @@ import java.net.URL
 import java.net.URLEncoder
 
 private const val EXTRAS_PREFS = "nexus_music_extras"
-private val ExtrasExtrasBackground = Color(0xFF0B0D12)
+private val ExtrasBackground = Color(0xFF0B0D12)
 private val ExtrasSurface = Color(0xFF171A22)
-private val ExtrasExtrasAccent = Color(0xFFB6F36B)
-private val ExtrasExtrasMuted = Color(0xFF9298A5)
+private val ExtrasAccent = Color(0xFFB6F36B)
+private val ExtrasMuted = Color(0xFF9298A5)
 
 data class PlaybackHistoryEntry(
     val trackId: Long,
