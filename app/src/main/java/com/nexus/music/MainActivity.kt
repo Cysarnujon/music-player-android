@@ -521,6 +521,7 @@ private fun NexusMusicApp() {
     fun startSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
         stopAfterCurrent = false
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
         sleepTimerJob = coroutineScope.launch {
             kotlinx.coroutines.delay(minutes * 60_000L)
             player?.pause()
@@ -533,12 +534,14 @@ private fun NexusMusicApp() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         stopAfterCurrent = true
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", true).apply()
     }
 
     fun cancelSleepTimer() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         stopAfterCurrent = false
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
     }
 
     LaunchedEffect(player, repeatMode) {
@@ -577,6 +580,7 @@ private fun NexusMusicApp() {
                         if (stopAfterCurrent) {
                             activePlayer.pause()
                             stopAfterCurrent = false
+                            context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
                         }
                     }
                 }
