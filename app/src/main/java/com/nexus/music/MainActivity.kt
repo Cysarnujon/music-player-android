@@ -659,6 +659,14 @@ private fun NexusMusicApp() {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
+                    label = { Text("Servidores de música") },
+                    selected = sideDestination == "Servidores",
+                    onClick = { sideDestination = "Servidores"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
                     label = { Text("Biblioteca") },
                     selected = sideDestination == "Biblioteca" || (sideDestination == null && selectedTab == "Biblioteca"),
@@ -749,6 +757,11 @@ private fun NexusMusicApp() {
                     modifier = Modifier.padding(padding),
                     onExport = { exportBackupLauncher.launch("nexus-music-backup.json") },
                     onImport = { importBackupLauncher.launch(arrayOf("application/json", "text/json")) }
+                )
+            } else if (sideDestination == "Servidores") {
+                RemoteServerScreen(
+                    modifier = Modifier.padding(padding),
+                    onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) }
                 )
             } else if (sideDestination == "Letras" && currentTrack != null) {
                 LyricsScreen(
