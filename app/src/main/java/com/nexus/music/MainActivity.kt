@@ -239,6 +239,42 @@ private fun NexusMusicApp() {
         }
     }
 
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) coroutineScope.launch(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                    it.write(NexusBackup.export(context))
+                } ?: error("Não foi possível criar o arquivo de backup.")
+            }.onSuccess {
+                withContext(Dispatchers.Main) { Toast.makeText(context, "Backup exportado com sucesso.", Toast.LENGTH_LONG).show() }
+            }.onFailure { error ->
+                withContext(Dispatchers.Main) { Toast.makeText(context, "Falha ao exportar backup: ${error.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) coroutineScope.launch(Dispatchers.IO) {
+            val restored = runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Não foi possível ler o arquivo selecionado.")
+                NexusBackup.restore(context, raw)
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                if (restored) {
+                    favoriteIds = loadSavedIds(context, "favorites")
+                    playlists = loadSavedPlaylists(context)
+                    historyEntries = PlaybackHistoryStore.entries(context)
+                    playbackSpeed = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f)
+                    Toast.makeText(context, "Backup restaurado.", Toast.LENGTH_LONG).show()
+                } else Toast.makeText(context, "Arquivo de backup inválido ou incompatível.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -552,6 +588,14 @@ private fun NexusMusicApp() {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.Backup, contentDescription = null) },
+                    label = { Text("Backup e restauração") },
+                    selected = sideDestination == "Backup",
+                    onClick = { sideDestination = "Backup"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
                     label = { Text("Biblioteca") },
                     selected = sideDestination == "Biblioteca" || (sideDestination == null && selectedTab == "Biblioteca"),
@@ -636,6 +680,12 @@ private fun NexusMusicApp() {
                         PlaybackHistoryStore.clear(context)
                         historyEntries = emptyList()
                     }
+                )
+            } else if (sideDestination == "Backup") {
+                BackupScreen(
+                    modifier = Modifier.padding(padding),
+                    onExport = { exportBackupLauncher.launch("nexus-music-backup.json") },
+                    onImport = { importBackupLauncher.launch(arrayOf("application/json", "text/json")) }
                 )
             } else if (sideDestination == "Letras" && currentTrack != null) {
                 LyricsScreen(
