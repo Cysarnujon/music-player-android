@@ -127,10 +127,12 @@ class MusicPlaybackService : MediaSessionService() {
         val duration = outgoing.duration
         if (duration <= 0L || duration == C.TIME_UNSET) return
         val remaining = duration - outgoing.currentPosition
-        val fadeMs = preferences.getInt("duration_seconds", 5).coerceIn(2, 12) * 1000L
+        val requestedFadeMs = preferences.getInt("duration_seconds", 5).coerceIn(2, 12) * 1000L
+        val fadeMs = requestedFadeMs.coerceAtMost((duration / 2L).coerceAtLeast(500L))
         val nextIndex = outgoing.nextMediaItemIndex
         if (nextIndex == C.INDEX_UNSET) return
         val nextId = outgoing.getMediaItemAt(nextIndex).mediaId
+        if (remaining > fadeMs + 12_000L && standbyPlayer == null) return
         if (standbyTargetMediaId != nextId) {
             discardStandby()
             prepareStandby(outgoing, nextIndex, nextId)
