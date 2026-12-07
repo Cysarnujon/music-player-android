@@ -181,6 +181,9 @@ private fun NexusMusicApp() {
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
     var historyEntries by remember { mutableStateOf(PlaybackHistoryStore.entries(context)) }
+    var replayGainEnabled by rememberSaveable {
+        mutableStateOf(context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getBoolean("replay_gain_enabled", false))
+    }
     var playbackSpeed by rememberSaveable {
         mutableFloatStateOf(context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f))
     }
@@ -342,6 +345,7 @@ private fun NexusMusicApp() {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
         currentTrack = selectedTrack
+        applyTrackGain(selectedTrack)
         PlaybackHistoryStore.record(context, selectedTrack)
         historyEntries = PlaybackHistoryStore.entries(context)
         playbackPosition = startPositionMs.coerceAtLeast(0L)
@@ -406,6 +410,28 @@ private fun NexusMusicApp() {
 
     LaunchedEffect(player, playbackSpeed) {
         player?.setPlaybackSpeed(playbackSpeed)
+    }
+
+    fun applyTrackGain(track: MusicTrack) {
+        val controller = player ?: return
+        if (!replayGainEnabled) {
+            controller.volume = 1f
+            return
+        }
+        controller.volume = 1f
+        coroutineScope.launch {
+            val gain = ReplayGainReader.volume(context, track)
+            if (currentTrack?.id == track.id) player?.volume = gain
+        }
+    }
+
+    LaunchedEffect(player, currentTrack, replayGainEnabled) {
+        currentTrack?.let(::applyTrackGain)
+    }
+
+    LaunchedEffect(replayGainEnabled) {
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("replay_gain_enabled", replayGainEnabled).apply()
     }
 
     fun cyclePlaybackSpeed() {
@@ -473,6 +499,7 @@ private fun NexusMusicApp() {
                         }
                         queueIndex = index
                         currentTrack = transitionedTrack
+                        applyTrackGain(transitionedTrack)
                         playbackPosition = 0L
                         MusicWidgetProvider.updateWidgets(context, transitionedTrack.title, transitionedTrack.artist, activePlayer.isPlaying)
                         if (stopAfterCurrent) {
@@ -732,7 +759,9 @@ private fun NexusMusicApp() {
                     playbackSpeed = playbackSpeed,
                     onCycleSpeed = ::cyclePlaybackSpeed,
                     onOpenLyrics = { sideDestination = "Letras" },
-                    onOpenSleepTimer = { showSleepTimerDialog = true }
+                    onOpenSleepTimer = { showSleepTimerDialog = true },
+                    replayGainEnabled = replayGainEnabled,
+                    onToggleReplayGain = { replayGainEnabled = !replayGainEnabled }
                 )
             } else saveableStateHolder.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
@@ -2120,7 +2149,9 @@ private fun FullPlayerScreen(
     playbackSpeed: Float,
     onCycleSpeed: () -> Unit,
     onOpenLyrics: () -> Unit,
-    onOpenSleepTimer: () -> Unit
+    onOpenSleepTimer: () -> Unit,
+    replayGainEnabled: Boolean,
+    onToggleReplayGain: () -> Unit
 ) {
     val duration = track.duration.coerceAtLeast(1L)
     Column(
@@ -2142,6 +2173,7 @@ private fun FullPlayerScreen(
                     "Letras sincronizadas" to onOpenLyrics,
                     "Velocidade: ${playbackSpeed}x" to onCycleSpeed,
                     "Temporizador de desligamento" to onOpenSleepTimer,
+                    (if (replayGainEnabled) "Desativar normalização de volume" else "Ativar ReplayGain") to onToggleReplayGain,
                     "Fechar player" to onClose
                 )
             )
