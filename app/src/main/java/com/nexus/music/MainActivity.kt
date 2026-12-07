@@ -1010,29 +1010,15 @@ private fun HomeScreen(
                 val seedTracks = listOf(artistMatches, albumMatches, genreMatches, yearMatches)
                     .flatten().distinctBy { it.id }.ifEmpty { music }
 
-                val groups = buildList {
-                    if (artistMatches.isNotEmpty()) {
-                        // One result for the searched artist, even when their songs have several feat credits.
-                        add(Triple("Artistas", query, artistMatches))
-                    } else {
-                        seedTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }
-                            .forEach { (name, related) -> add(Triple("Artistas", name, related)) }
-                    }
-
-                    val albumsToShow = if (albumMatches.isNotEmpty()) albumMatches else seedTracks
-                    albumsToShow.groupBy { it.album.ifBlank { "Álbum desconhecido" } }
-                        .forEach { (name, related) -> add(Triple("Álbuns", name, related)) }
-
-                    val genresToShow = if (genreMatches.isNotEmpty()) genreMatches else seedTracks
-                    genresToShow.groupBy { it.genre.ifBlank { "Gênero não informado" } }
-                        .forEach { (name, related) -> add(Triple("Gêneros", name, related)) }
-
-                    val yearsToShow = if (yearMatches.isNotEmpty()) yearMatches else seedTracks
-                    yearsToShow.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-                        .forEach { (name, related) -> add(Triple("Ano", name, related)) }
-                }.sortedWith(compareBy<Triple<String, String, List<MusicTrack>>> {
-                    listOf("Artistas", "Álbuns", "Gêneros", "Ano").indexOf(it.first)
-                }.thenBy { it.second.lowercase() })
+                // Home displays exactly one consolidated entry per metadata category.
+                // Opening an entry transfers the query to the category screen, where its
+                // related albums/artists/genres/years are expanded into their own list.
+                val groups = if (seedTracks.isEmpty()) emptyList() else listOf(
+                    Triple("Artistas", if (artistMatches.isNotEmpty()) query else "Artistas relacionados", seedTracks),
+                    Triple("Álbuns", "Álbuns relacionados", seedTracks),
+                    Triple("Gêneros", "Gêneros relacionados", seedTracks),
+                    Triple("Ano", "Anos relacionados", seedTracks)
+                )
                 music to (lists to groups)
             }
             matchingTracks = result.first
@@ -1130,7 +1116,7 @@ private fun HomeScreen(
                             Row(
                                 Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark)
-                                    .clickable { onOpenCollection(type, name) }
+                                    .clickable { onOpenCollection(type, "__RELATED_SEARCH__:$query") }
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1284,7 +1270,11 @@ private fun CollectionScreen(
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedCategory, requestedGroup) {
         category = requestedCategory
-        selectedGroup = requestedGroup
+        val relatedQuery = requestedGroup
+            ?.takeIf { it.startsWith("__RELATED_SEARCH__:") }
+            ?.removePrefix("__RELATED_SEARCH__:")
+        selectedGroup = requestedGroup?.takeUnless { it.startsWith("__RELATED_SEARCH__:") }
+        if (relatedQuery != null) searchQuery = relatedQuery
         if (requestedCategory == "Gêneros") onLoadGenres()
     }
     val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano", "Pastas")
