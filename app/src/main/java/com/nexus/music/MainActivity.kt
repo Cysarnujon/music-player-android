@@ -1244,6 +1244,27 @@ private fun CollectionScreen(
     }
 
     val groupNames = groupedTracks.keys.toList()
+    val isUnifiedSearch = debouncedSearchQuery.isNotBlank()
+    val unifiedSearchGroups = remember(tracks, debouncedSearchQuery) {
+        val query = debouncedSearchQuery.trim()
+        if (query.isBlank()) emptyList()
+        else {
+            listOf(
+                "Artistas" to tracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } },
+                "Álbuns" to tracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } },
+                "Gêneros" to tracks.groupBy { it.genre.ifBlank { "Gênero não informado" } },
+                "Ano" to tracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
+            ).flatMap { (type, groups) ->
+                groups.entries
+                    .filter { it.key.contains(query, ignoreCase = true) }
+                    .map { entry -> Triple(type, entry.key, entry.value) }
+            }.sortedWith(
+                compareBy<Triple<String, String, List<MusicTrack>>> {
+                    listOf("Artistas", "Álbuns", "Gêneros", "Ano").indexOf(it.first)
+                }.thenBy { it.second.lowercase() }
+            )
+        }
+    }
     // Search narrows group tiles; opening one shows every track in that group.
     val selectedGroupTracks = remember(tracks, category, selectedGroup) {
         val group = selectedGroup
@@ -1355,17 +1376,22 @@ private fun CollectionScreen(
                 "Nenhuma música encontrada. Adicione arquivos de áudio e atualize Sua coleção.",
                 color = Muted, fontSize = 13.sp
             )
-            category == "Músicas" && pagedMusic.loadState.refresh is LoadState.Loading -> {
+            (category == "Músicas" || isUnifiedSearch) && pagedMusic.loadState.refresh is LoadState.Loading -> {
                 Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Accent)
                 }
             }
-            category == "Músicas" && pagedMusic.itemCount == 0 -> Text(
+            isUnifiedSearch && unifiedSearchGroups.isEmpty() && pagedMusic.itemCount == 0 &&
+                pagedMusic.loadState.refresh !is LoadState.Loading -> Text(
+                "Nenhum resultado para essa busca.",
+                color = Muted, fontSize = 13.sp
+            )
+            !isUnifiedSearch && category == "Músicas" && pagedMusic.itemCount == 0 -> Text(
                 if (searchQuery.isNotBlank()) "Nenhum resultado para essa busca."
                 else "Nenhuma música encontrada.",
                 color = Muted, fontSize = 13.sp
             )
-            itemCount == 0 -> Text(
+            !isUnifiedSearch && itemCount == 0 -> Text(
                 if (searchQuery.isNotBlank()) "Nenhum resultado para essa busca."
                 else if (selectedGroup != null) "Nenhuma música encontrada neste item."
                 else "Nenhum item encontrado nesta categoria.",
@@ -1377,7 +1403,106 @@ private fun CollectionScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 18.dp)
                 ) {
-                    if (category in groupCategories && selectedGroup == null) {
+                    if (isUnifiedSearch) {
+                        if (unifiedSearchGroups.isNotEmpty()) {
+                            item(key = "unified_search_categories_header") {
+                                Text(
+                                    "Artistas, álbuns, gêneros e anos",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(
+                                unifiedSearchGroups,
+                                key = { "unified_${it.first}_${it.second}" },
+                                contentType = { "search_group" }
+                            ) { result ->
+                                val (type, name, matchingTracks) = result
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(SurfaceDark)
+                                        .clickable {
+                                            category = type
+                                            selectedGroup = name
+                                            searchQuery = ""
+                                        }
+                                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            when (type) {
+                                                "Artistas" -> Icons.Rounded.Person
+                                                "Álbuns" -> Icons.Rounded.Album
+                                                "Gêneros" -> Icons.Rounded.Category
+                                                else -> Icons.Rounded.CalendarMonth
+                                            },
+                                            contentDescription = null,
+                                            tint = Accent
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
+                                        Text(name, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            type + " · " + matchingTracks.size + " " + if (matchingTracks.size == 1) "música" else "músicas",
+                                            color = Muted, fontSize = 11.sp
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+                                }
+                            }
+                        }
+                        if (pagedMusic.itemCount > 0) {
+                            item(key = "unified_search_tracks_header") {
+                                Text(
+                                    "Músicas",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(
+                                count = pagedMusic.itemCount,
+                                key = pagedMusic.itemKey { "search_track_${it.id}" },
+                                contentType = { "track" }
+                            ) { index ->
+                                pagedMusic[index]?.let { entity ->
+                                    val track = MusicTrack(
+                                        id = entity.id,
+                                        title = entity.title,
+                                        artist = entity.artist,
+                                        album = entity.album,
+                                        year = entity.year,
+                                        genre = entity.genre,
+                                        folder = entity.folder,
+                                        duration = entity.duration,
+                                        uri = Uri.parse(entity.uri),
+                                        albumId = entity.albumId
+                                    )
+                                    CollectionTrackRow(
+                                        track, favoriteIds, playlists,
+                                        { selectedTrack -> onPlay(selectedTrack, tracks) },
+                                        onToggleFavorite, onAddToPlaylist, onEditMetadata,
+                                        track.id == currentTrackId, isPlaying
+                                    )
+                                }
+                            }
+                            if (pagedMusic.loadState.append is LoadState.Loading) {
+                                item(key = "unified_search_loading") {
+                                    Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else if (category in groupCategories && selectedGroup == null) {
                         items(groupNames.take(visibleTrackCount), key = { "group_${category}_$it" }, contentType = { "library_group" }) { name ->
                             val count = groupedTracks[name]?.size ?: 0
                             Row(
