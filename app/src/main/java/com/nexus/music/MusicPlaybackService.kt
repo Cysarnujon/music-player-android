@@ -3,12 +3,24 @@ package com.nexus.music
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 object PlaybackAudioSession {
     val sessionId = mutableIntStateOf(0)
@@ -17,27 +29,51 @@ object PlaybackAudioSession {
 @OptIn(UnstableApi::class)
 class MusicPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var activePlayer: ExoPlayer? = null
+    private var standbyPlayer: ExoPlayer? = null
+    private var activeListener: Player.Listener? = null
+    private var crossfadeJob: Job? = null
+    private var crossfadeLoop: Job? = null
+    private var transitionInProgress = false
+    private var standbyTargetMediaId: String? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this)
+        val player = buildPlayer(handleAudioFocus = true)
+        activePlayer = player
+        attachActiveListener(player)
+        mediaSession = MediaSession.Builder(this, player).build()
+        crossfadeLoop = serviceScope.launch {
+            while (isActive) {
+                runCatching { updateCrossfadeState() }
+                delay(180L)
+            }
+        }
+    }
+
+    private fun buildPlayer(handleAudioFocus: Boolean): ExoPlayer =
+        ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(NexusDownloadStore.playbackDataSource(this)))
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setAudioAttributes(audioAttributes, handleAudioFocus)
+            .setHandleAudioBecomingNoisy(handleAudioFocus)
+            .setWakeMode(if (handleAudioFocus) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
             .build()
-        player.addListener(object : Player.Listener {
+
+    private fun attachActiveListener(player: ExoPlayer) {
+        activeListener?.let { activePlayer?.removeListener(it) }
+        val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                PlaybackAudioSession.sessionId.intValue = audioSessionId
+                if (activePlayer === player) PlaybackAudioSession.sessionId.intValue = audioSessionId
             }
 
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (activePlayer !== player) return
+                if (!transitionInProgress) discardStandby()
                 MusicWidgetProvider.updateWidgets(
                     this@MusicPlaybackService,
                     mediaItem?.mediaMetadata?.title?.toString(),
@@ -47,6 +83,7 @@ class MusicPlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (activePlayer !== player) return
                 val metadata = player.currentMediaItem?.mediaMetadata
                 MusicWidgetProvider.updateWidgets(
                     this@MusicPlaybackService,
@@ -55,20 +92,144 @@ class MusicPlaybackService : MediaSessionService() {
                     isPlaying
                 )
             }
-        })
-        mediaSession = MediaSession.Builder(this, player).build()
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && !transitionInProgress && activePlayer === player) {
+                    discardStandby()
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && !transitionInProgress && activePlayer === player) {
+                    discardStandby()
+                }
+            }
+        }
+        activeListener = listener
+        player.addListener(listener)
+        PlaybackAudioSession.sessionId.intValue = player.audioSessionId
+    }
+
+    private fun updateCrossfadeState() {
+        val outgoing = activePlayer ?: return
+        val preferences = getSharedPreferences("nexus_music_crossfade", MODE_PRIVATE)
+        val enabled = preferences.getBoolean("enabled", false)
+        if (!enabled || !outgoing.isPlaying || outgoing.repeatMode == Player.REPEAT_MODE_ONE ||
+            transitionInProgress || outgoing.mediaItemCount < 2
+        ) {
+            if (!enabled) discardStandby()
+            return
+        }
+        val duration = outgoing.duration
+        if (duration <= 0L || duration == C.TIME_UNSET) return
+        val remaining = duration - outgoing.currentPosition
+        val fadeMs = preferences.getInt("duration_seconds", 5).coerceIn(2, 12) * 1000L
+        val nextIndex = outgoing.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET) return
+        val nextId = outgoing.getMediaItemAt(nextIndex).mediaId
+        if (standbyTargetMediaId != nextId) {
+            discardStandby()
+            prepareStandby(outgoing, nextIndex, nextId)
+        }
+        val incoming = standbyPlayer ?: return
+        if (remaining <= fadeMs && incoming.playbackState == Player.STATE_READY) {
+            beginCrossfade(outgoing, incoming, fadeMs)
+        } else if (remaining <= 250L && incoming.playbackState != Player.STATE_READY) {
+            discardStandby()
+        }
+    }
+
+    private fun prepareStandby(outgoing: ExoPlayer, nextIndex: Int, nextId: String) {
+        if (nextIndex !in 0 until outgoing.mediaItemCount) return
+        val incoming = runCatching { buildPlayer(handleAudioFocus = false) }.getOrNull() ?: return
+        incoming.volume = 0f
+        val items = (0 until outgoing.mediaItemCount).map(outgoing::getMediaItemAt)
+        runCatching {
+            incoming.setMediaItems(items, nextIndex, 0L)
+            incoming.prepare()
+        }.onFailure {
+            incoming.release()
+            return
+        }
+        standbyPlayer = incoming
+        standbyTargetMediaId = nextId
+    }
+
+    private fun beginCrossfade(outgoing: ExoPlayer, incoming: ExoPlayer, durationMs: Long) {
+        if (transitionInProgress || activePlayer !== outgoing || standbyPlayer !== incoming) return
+        transitionInProgress = true
+        incoming.volume = 0f
+        incoming.play()
+        crossfadeJob?.cancel()
+        crossfadeJob = serviceScope.launch {
+            val steps = (durationMs / 50L).coerceAtLeast(1L).toInt()
+            var completed = false
+            try {
+                for (step in 0..steps) {
+                    if (!isActive || activePlayer !== outgoing || standbyPlayer !== incoming || !outgoing.isPlaying) break
+                    val fraction = step.toFloat() / steps.toFloat()
+                    outgoing.volume = cos(fraction * PI.toFloat() / 2f)
+                    incoming.volume = sin(fraction * PI.toFloat() / 2f)
+                    if (step < steps) delay((durationMs / steps).coerceAtLeast(20L))
+                }
+                completed = activePlayer === outgoing && standbyPlayer === incoming && outgoing.isPlaying
+            } finally {
+                if (completed) {
+                    incoming.volume = 1f
+                    incoming.setAudioAttributes(audioAttributes, true)
+                    mediaSession?.setPlayer(incoming)
+                    activePlayer = incoming
+                    standbyPlayer = null
+                    standbyTargetMediaId = null
+                    attachActiveListener(incoming)
+                    outgoing.pause()
+                    outgoing.release()
+                } else {
+                    outgoing.volume = 1f
+                    incoming.pause()
+                    incoming.release()
+                    if (standbyPlayer === incoming) standbyPlayer = null
+                    standbyTargetMediaId = null
+                }
+                transitionInProgress = false
+                crossfadeJob = null
+            }
+        }
+    }
+
+    private fun discardStandby() {
+        if (transitionInProgress) {
+            crossfadeJob?.cancel()
+            return
+        }
+        standbyPlayer?.let { player ->
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+        standbyPlayer = null
+        standbyTargetMediaId = null
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
     override fun onDestroy() {
-        mediaSession?.let { session ->
-            session.player.release()
-            session.release()
-        }
+        crossfadeLoop?.cancel()
+        crossfadeJob?.cancel()
+        discardStandby()
+        mediaSession?.release()
         mediaSession = null
+        activePlayer?.let { player ->
+            runCatching { player.pause() }
+            runCatching { player.release() }
+        }
+        activePlayer = null
         PlaybackAudioSession.sessionId.intValue = 0
+        serviceScope.cancel()
         super.onDestroy()
     }
 }
