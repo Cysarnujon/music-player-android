@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -265,9 +266,29 @@ fun RemoteServerScreen(
                 )
             }
         }
-        OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Endereço do servidor") }, placeholder = { Text("https://servidor.exemplo.com") })
-        OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Usuário") })
-        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Senha") }, visualTransformation = PasswordVisualTransformation())
+        OutlinedTextField(
+            value = baseUrl,
+            onValueChange = { value -> baseUrl = value },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Endereço do servidor") },
+            placeholder = { Text("https://servidor.exemplo.com") }
+        )
+        OutlinedTextField(
+            value = username,
+            onValueChange = { value -> username = value },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Usuário") }
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = { value -> password = value },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Senha") },
+            visualTransformation = PasswordVisualTransformation()
+        )
         Button(
             onClick = {
                 val config = RemoteServerConfig(if (provider == "Jellyfin") "Jellyfin" else "Subsonic/Navidrome", baseUrl.trim(), username.trim(), password)
@@ -278,7 +299,13 @@ fun RemoteServerScreen(
             enabled = baseUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
         ) { Text("Salvar conexão") }
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Pesquisar no servidor") })
+        OutlinedTextField(
+            value = query,
+            onValueChange = { value -> query = value },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Pesquisar no servidor") }
+        )
         Button(
             onClick = {
                 loading = true
