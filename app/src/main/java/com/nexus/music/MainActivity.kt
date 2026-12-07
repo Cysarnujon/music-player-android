@@ -371,6 +371,19 @@ private fun NexusMusicApp() {
         }
     }
 
+    fun applyTrackGain(track: MusicTrack) {
+        val controller = player ?: return
+        if (!replayGainEnabled) {
+            controller.volume = 1f
+            return
+        }
+        controller.volume = 1f
+        coroutineScope.launch {
+            val gain = ReplayGainReader.volume(context, track)
+            if (currentTrack?.id == track.id) player?.volume = gain
+        }
+    }
+
     fun startQueueTrack(index: Int, startPositionMs: Long = 0L) {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
@@ -440,19 +453,6 @@ private fun NexusMusicApp() {
 
     LaunchedEffect(player, playbackSpeed) {
         player?.setPlaybackSpeed(playbackSpeed)
-    }
-
-    fun applyTrackGain(track: MusicTrack) {
-        val controller = player ?: return
-        if (!replayGainEnabled) {
-            controller.volume = 1f
-            return
-        }
-        controller.volume = 1f
-        coroutineScope.launch {
-            val gain = ReplayGainReader.volume(context, track)
-            if (currentTrack?.id == track.id) player?.volume = gain
-        }
     }
 
     LaunchedEffect(player, currentTrack, replayGainEnabled) {
