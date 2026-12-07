@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.widget.Toast
 import android.util.LruCache
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -281,6 +282,45 @@ private fun NexusMusicApp() {
                     playbackSpeed = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f)
                     Toast.makeText(context, "Backup restaurado.", Toast.LENGTH_LONG).show()
                 } else Toast.makeText(context, "Arquivo de backup inválido ou incompatível.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    var pendingM3uExportName by remember { mutableStateOf<String?>(null) }
+    val exportM3uLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val playlistName = pendingM3uExportName
+        if (uri != null && playlistName != null) coroutineScope.launch(Dispatchers.IO) {
+            val ids = if (playlistName == "♥ Favoritas") favoriteIds else playlists[playlistName] ?: emptySet()
+            val orderedTracks = ids.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                    it.write(M3uPlaylistIO.export(context, orderedTracks))
+                } ?: error("Não foi possível criar o arquivo M3U.")
+            }.onSuccess {
+                withContext(Dispatchers.Main) { Toast.makeText(context, "Playlist exportada em M3U.", Toast.LENGTH_LONG).show() }
+            }.onFailure { error ->
+                withContext(Dispatchers.Main) { Toast.makeText(context, "Falha ao exportar: ${error.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+    val importM3uLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) coroutineScope.launch(Dispatchers.IO) {
+            val imported = runCatching { M3uPlaylistIO.import(context, uri, tracks) }.getOrDefault(emptyList())
+            val fileName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Playlist importada"
+            withContext(Dispatchers.Main) {
+                if (imported.isNotEmpty()) {
+                    playlists = playlists + (fileName to imported.map { it.id }.toCollection(LinkedHashSet()))
+                    savePlaylists(context, playlists)
+                    Toast.makeText(context, "${imported.size} músicas importadas.", Toast.LENGTH_LONG).show()
+                } else Toast.makeText(context, "Não foram encontradas músicas locais correspondentes no M3U.", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -846,6 +886,8 @@ private fun NexusMusicApp() {
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) }, onToggleFavorite = ::toggleFavorite,
                     onRenamePlaylist = ::renamePlaylist, onDeletePlaylist = ::deletePlaylist,
                     onRemoveFromPlaylist = ::removeFromPlaylist,
+                    onImportM3u = { importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/plain")) },
+                    onExportM3u = { name -> pendingM3uExportName = name; exportM3uLauncher.launch("$name.m3u") },
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
@@ -933,6 +975,8 @@ private fun PlaylistScreen(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (String, MusicTrack) -> Unit,
+    onImportM3u: () -> Unit,
+    onExportM3u: (String) -> Unit,
     currentTrackId: Long?,
     isPlaying: Boolean
 ) {
@@ -943,7 +987,7 @@ private fun PlaylistScreen(
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
     val isFavorites = openedPlaylist == "♥ Favoritas"
     val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
-    val selectedTracks = tracks.filter { it.id in selectedIds }
+    val selectedTracks = selectedIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
     var visiblePlaylistTracks by remember(openedPlaylist) { mutableIntStateOf(100) }
     val playlistListState = rememberLazyListState()
     LaunchedEffect(openedPlaylist) {
@@ -968,9 +1012,14 @@ private fun PlaylistScreen(
             }
             if (openedPlaylist == null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OverflowActionsMenu(actions = listOf("Criar playlist" to { showCreate = true }))
+                    OverflowActionsMenu(actions = listOf(
+                        "Criar playlist" to { showCreate = true },
+                        "Importar M3U" to onImportM3u
+                    ))
                     IconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "Criar playlist", tint = Accent) }
                 }
+            } else {
+                OverflowActionsMenu(actions = listOf("Exportar M3U" to { onExportM3u(openedPlaylist) }))
             }
         }
         Spacer(Modifier.height(16.dp))
