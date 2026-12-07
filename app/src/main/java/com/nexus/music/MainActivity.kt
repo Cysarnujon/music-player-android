@@ -438,6 +438,7 @@ private fun NexusMusicApp() {
                 MediaItem.Builder()
                     .setUri(track.uri)
                     .setMediaId(track.id.toString())
+                    .apply { if (track.folder.startsWith("Servidor")) setCustomCacheKey(track.id.toString()) }
                     .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
                     .build()
             }
@@ -699,6 +700,14 @@ private fun NexusMusicApp() {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
+                    label = { Text("Downloads offline") },
+                    selected = sideDestination == "Downloads",
+                    onClick = { sideDestination = "Downloads"; coroutineScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
                     label = { Text("Servidores de música") },
                     selected = sideDestination == "Servidores",
@@ -800,6 +809,16 @@ private fun NexusMusicApp() {
                 )
             } else if (sideDestination == "Servidores") {
                 RemoteServerScreen(
+                    modifier = Modifier.padding(padding),
+                    onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
+                    onDownload = { track ->
+                        runCatching { NexusDownloadStore.add(context, track) }
+                            .onSuccess { Toast.makeText(context, "Download adicionado à fila.", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, it.message ?: "Falha ao iniciar download.", Toast.LENGTH_LONG).show() }
+                    }
+                )
+            } else if (sideDestination == "Downloads") {
+                OfflineDownloadsScreen(
                     modifier = Modifier.padding(padding),
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) }
                 )
