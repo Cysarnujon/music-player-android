@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
@@ -314,6 +315,7 @@ private fun NexusMusicApp() {
                     MediaItem.Builder()
                         .setUri(track.uri)
                         .setMediaId(track.id.toString())
+                        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
                         .build()
                 }
                 activePlayer.setMediaItems(pendingItems, pendingIndex, playbackPosition.coerceAtLeast(0L))
@@ -348,6 +350,7 @@ private fun NexusMusicApp() {
                 MediaItem.Builder()
                     .setUri(track.uri)
                     .setMediaId(track.id.toString())
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
                     .build()
             }
             controller.setMediaItems(mediaItems, index, playbackPosition)
@@ -456,6 +459,7 @@ private fun NexusMusicApp() {
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    MusicWidgetProvider.updateWidgets(context, currentTrack?.title, currentTrack?.artist, playing)
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -470,6 +474,7 @@ private fun NexusMusicApp() {
                         queueIndex = index
                         currentTrack = transitionedTrack
                         playbackPosition = 0L
+                        MusicWidgetProvider.updateWidgets(context, transitionedTrack.title, transitionedTrack.artist, activePlayer.isPlaying)
                         if (stopAfterCurrent) {
                             activePlayer.pause()
                             stopAfterCurrent = false
