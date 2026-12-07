@@ -1,7 +1,9 @@
 package com.nexus.music
 
 import android.content.Context
-import android.media.MediaMetadataRetriever
+import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.tag.FieldKey
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +33,10 @@ import java.net.URL
 import java.net.URLEncoder
 
 private const val EXTRAS_PREFS = "nexus_music_extras"
+private val ExtrasExtrasBackground = Color(0xFF0B0D12)
+private val ExtrasSurface = Color(0xFF171A22)
+private val ExtrasExtrasAccent = Color(0xFFB6F36B)
+private val ExtrasExtrasMuted = Color(0xFF9298A5)
 
 data class PlaybackHistoryEntry(
     val trackId: Long,
@@ -97,16 +103,18 @@ object LyricsRepository {
     }
 
     suspend fun loadEmbedded(context: Context, track: MusicTrack): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, track.uri)
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LYRICS)
-                    ?.takeIf { it.isNotBlank() }
-            } finally {
-                retriever.release()
-            }
-        }.getOrNull()
+        val temp = runCatching { File.createTempFile("nexus-lyrics-", ".audio", context.cacheDir) }.getOrNull()
+            ?: return@withContext null
+        try {
+            context.contentResolver.openInputStream(track.uri)?.use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@withContext null
+            runCatching {
+                AudioFileIO.read(temp).tag?.getFirst(FieldKey.LYRICS)?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        } finally {
+            temp.delete()
+        }
     }
 
     suspend fun searchOnline(track: MusicTrack): String? = withContext(Dispatchers.IO) {
@@ -186,19 +194,19 @@ fun LyricsScreen(
             listState.animateScrollToItem((activeIndex - 3).coerceAtLeast(0))
         }
     }
-    Column(modifier.fillMaxSize().background(Background).padding(horizontal = 18.dp)) {
+    Column(modifier.fillMaxSize().background(ExtrasBackground).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Rounded.MusicNote, "Voltar", tint = Accent) }
+            IconButton(onClick = onBack) { Icon(Icons.Rounded.MusicNote, "Voltar", tint = ExtrasAccent) }
             Column(Modifier.weight(1f)) {
-                Text("LETRAS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Text("LETRAS", color = ExtrasMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Text(track.title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1)
+                Text(track.artist, color = ExtrasMuted, fontSize = 12.sp, maxLines = 1)
             }
             IconButton(
                 enabled = !searching,
                 onClick = { searching = true; message = null }
-            ) { Icon(Icons.Rounded.CloudDownload, "Buscar letras online", tint = Accent) }
+            ) { Icon(Icons.Rounded.CloudDownload, "Buscar letras online", tint = ExtrasAccent) }
         }
         Spacer(Modifier.height(12.dp))
         if (searching) {
@@ -214,7 +222,7 @@ fun LyricsScreen(
         }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Accent)
+                CircularProgressIndicator(color = ExtrasAccent)
             }
             lines.isEmpty() -> Column(
                 Modifier.fillMaxSize(),
@@ -223,12 +231,12 @@ fun LyricsScreen(
             ) {
                 Text("Ainda não há letras para esta música.", color = Color.White, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Text("Você pode procurar uma letra sincronizada online.", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                Text("Você pode procurar uma letra sincronizada online.", color = ExtrasMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
                 Button(onClick = { searching = true }, enabled = !searching) { Text(if (searching) "Buscando..." else "Buscar letras") }
-                message?.let { Text(it, color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center) }
+                message?.let { Text(it, color = ExtrasMuted, fontSize = 11.sp, textAlign = TextAlign.Center) }
             }
             else -> {
-                message?.let { Text(it, color = Muted, fontSize = 11.sp) }
+                message?.let { Text(it, color = ExtrasMuted, fontSize = 11.sp) }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -238,7 +246,7 @@ fun LyricsScreen(
                     itemsIndexed(lines) { index, line ->
                         Text(
                             line.text,
-                            color = if (index == activeIndex) Accent else Color.White.copy(alpha = 0.48f),
+                            color = if (index == activeIndex) ExtrasAccent else Color.White.copy(alpha = 0.48f),
                             fontSize = if (index == activeIndex) 21.sp else 17.sp,
                             fontWeight = if (index == activeIndex) FontWeight.Bold else FontWeight.Medium,
                             textAlign = TextAlign.Center,
@@ -261,13 +269,13 @@ fun PlaybackStatsScreen(
         entries.groupBy { it.trackId }.map { (_, plays) -> plays.first() to plays.size }
             .sortedByDescending { it.second }.take(10)
     }
-    Column(modifier.fillMaxSize().background(Background).padding(20.dp)) {
+    Column(modifier.fillMaxSize().background(ExtrasBackground).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("HISTÓRICO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Text("HISTÓRICO", color = ExtrasMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Text("Estatísticas", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             }
-            TextButton(onClick = onClear, enabled = entries.isNotEmpty()) { Text("Limpar", color = Accent) }
+            TextButton(onClick = onClear, enabled = entries.isNotEmpty()) { Text("Limpar", color = ExtrasAccent) }
         }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -277,18 +285,18 @@ fun PlaybackStatsScreen(
         Spacer(Modifier.height(20.dp))
         Text("Mais reproduzidas", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        if (topTracks.isEmpty()) Text("Seu histórico aparecerá aqui conforme você ouvir músicas.", color = Muted, fontSize = 12.sp)
+        if (topTracks.isEmpty()) Text("Seu histórico aparecerá aqui conforme você ouvir músicas.", color = ExtrasMuted, fontSize = 12.sp)
         else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(topTracks) { (entry, count) ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceDark).padding(12.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(entry.title, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(entry.artist, color = Muted, fontSize = 11.sp, maxLines = 1)
+                        Text(entry.artist, color = ExtrasMuted, fontSize = 11.sp, maxLines = 1)
                     }
-                    Text("$count vezes", color = Accent, fontSize = 11.sp)
+                    Text("$count vezes", color = ExtrasAccent, fontSize = 11.sp)
                 }
             }
         }
@@ -297,9 +305,9 @@ fun PlaybackStatsScreen(
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             items(entries.take(30)) { entry ->
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SurfaceDark).padding(11.dp)) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ExtrasSurface).padding(11.dp)) {
                     Text(entry.title, color = Color.White, fontSize = 13.sp, maxLines = 1)
-                    Text("${entry.artist} · ${entry.album}", color = Muted, fontSize = 10.sp, maxLines = 1)
+                    Text("${entry.artist} · ${entry.album}", color = ExtrasMuted, fontSize = 10.sp, maxLines = 1)
                 }
             }
         }
@@ -308,8 +316,8 @@ fun PlaybackStatsScreen(
 
 @Composable
 private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(SurfaceDark).padding(14.dp)) {
-        Text(value, color = Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text(label, color = Muted, fontSize = 11.sp)
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(ExtrasSurface).padding(14.dp)) {
+        Text(value, color = ExtrasAccent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = ExtrasMuted, fontSize = 11.sp)
     }
 }
