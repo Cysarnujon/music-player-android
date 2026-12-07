@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
+private val BackupBackground = Color(0xFF0B0D12)
 private val BackupSurface = Color(0xFF171A22)
 private val BackupAccent = Color(0xFFB6F36B)
 private val BackupMuted = Color(0xFF9298A5)
@@ -85,7 +86,7 @@ fun BackupScreen(
     onExport: () -> Unit,
     onImport: () -> Unit
 ) {
-    Column(modifier.fillMaxSize().background(Background).padding(20.dp)) {
+    Column(modifier.fillMaxSize().background(BackupBackground).padding(20.dp)) {
         Text("PROTEÇÃO DOS DADOS", color = BackupMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
         Text("Backup e restauração", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
