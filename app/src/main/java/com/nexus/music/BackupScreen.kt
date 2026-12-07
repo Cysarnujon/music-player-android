@@ -11,6 +11,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+
+private val BackupSurface = Color(0xFF171A22)
+private val BackupAccent = Color(0xFFB6F36B)
+private val BackupMuted = Color(0xFF9298A5)
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,36 +86,36 @@ fun BackupScreen(
     onImport: () -> Unit
 ) {
     Column(modifier.fillMaxSize().background(Background).padding(20.dp)) {
-        Text("PROTEÇÃO DOS DADOS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text("PROTEÇÃO DOS DADOS", color = BackupMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
         Text("Backup e restauração", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
             "Salve playlists, favoritos, histórico, letras armazenadas e configurações do equalizador. As músicas permanecem nos locais originais do aparelho.",
-            color = Muted, fontSize = 12.sp
+            color = BackupMuted, fontSize = 12.sp
         )
         Spacer(Modifier.height(18.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(16.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = BackupSurface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Icon(Icons.Rounded.Backup, contentDescription = null, tint = Accent)
+                Icon(Icons.Rounded.Backup, contentDescription = null, tint = BackupAccent)
                 Spacer(Modifier.height(8.dp))
                 Text("Criar cópia de segurança", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text("Exporta os dados do Nexus Music para um arquivo JSON escolhido por você.", color = Muted, fontSize = 11.sp)
+                Text("Exporta os dados do Nexus Music para um arquivo JSON escolhido por você.", color = BackupMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(10.dp))
                 Button(onClick = onExport) { Text("Exportar backup") }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(16.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = BackupSurface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Icon(Icons.Rounded.Restore, contentDescription = null, tint = Accent)
+                Icon(Icons.Rounded.Restore, contentDescription = null, tint = BackupAccent)
                 Spacer(Modifier.height(8.dp))
                 Text("Restaurar cópia", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text("Importa as preferências de um backup Nexus Music. Não apaga nem move arquivos de áudio.", color = Muted, fontSize = 11.sp)
+                Text("Importa as preferências de um backup Nexus Music. Não apaga nem move arquivos de áudio.", color = BackupMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = onImport) { Text("Selecionar backup") }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("Guarde o arquivo exportado em um local seguro. O backup JSON não é criptografado.", color = Muted, fontSize = 11.sp)
+        Text("Guarde o arquivo exportado em um local seguro. O backup JSON não é criptografado.", color = BackupMuted, fontSize = 11.sp)
     }
 }
