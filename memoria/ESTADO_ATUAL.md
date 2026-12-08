@@ -3,7 +3,8 @@
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
 - Último SHA observado: 25685a8a9cb01ac5624b3625269fa480f15a024b
-- Último CI observado: Build Nexus Music APK, run 47731307920 — SUCCESS
+- Último CI validado: Build Nexus Music APK, run 48181509057 — SUCCESS
+- Evidência: testes unitários e assembleDebug passaram; artifact Nexus-Music-APK-debug enviado (7.045.729 bytes).
 - Atualização: 2026-12-08
 
 ## Objetivo
