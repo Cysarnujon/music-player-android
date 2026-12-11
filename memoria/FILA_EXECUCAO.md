@@ -1,7 +1,7 @@
 # Fila de Execução — Nexus Music
 
 ## NM-001 — Auditoria de desempenho da biblioteca grande
-- Estado: EM ANDAMENTO — Fase 1 implementada localmente na branch `feat/fase1-performance` (sem migração de esquema); aguarda run do CI e validação no aparelho.
+- Estado: EM ANDAMENTO — Fase 1 implementada na branch `feat/fase1-performance` (sem migração de esquema), CI verde no run 48703933657; aguarda validação no aparelho.
 - Verificar carregamento, busca, debounce, rolagem, agrupamentos e consultas para biblioteca de aproximadamente 12 mil músicas.
 - Critério: identificar gargalos com medições reproduzíveis; preservar banco e dados.
 - Fase 2 (estrutural): UI 100% em paging (grupos via SQL), fila em janela no MediaSession, sincronização incremental por diff de ids e busca com FTS.

@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 25685a8a9cb01ac5624b3625269fa480f15a024b
-- Último CI validado: Build Nexus Music APK, run 48181509057 — SUCCESS
-- Evidência: testes unitários e assembleDebug passaram; artifact Nexus-Music-APK-debug enviado (7.045.729 bytes).
+- Último SHA observado: 90e0d7b31ab5e57ef7085753d48a29cc856ec687 (branch feat/fase1-performance; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48703933657 — SUCCESS (branch feat/fase1-performance, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram no run 48703933657.
 - Atualização: 2026-12-10
 
 ## Objetivo
@@ -32,7 +32,7 @@ Player Android moderno, leve e confiável, capaz de lidar com biblioteca local p
 - Priorizar consumo baixo de RAM/CPU e desempenho em bibliotecas grandes.
 - Não adicionar fontes online instáveis ou OAuth sem confirmação.
 
-## Fase 1 de desempenho — implementada localmente (aguarda CI)
+## Fase 1 de desempenho — implementada e validada no CI (aguarda aparelho)
 
 Auditoria estática do caminho de biblioteca grande (~12 mil faixas) concluída e correções aplicadas na branch `feat/fase1-performance`, sem migração de esquema nem perda de dados:
 
@@ -42,7 +42,7 @@ Auditoria estática do caminho de biblioteca grande (~12 mil faixas) concluída 
 - Histórico: leitura/gravação do JSON fora da thread principal (`recordAndGet` em IO, serializado por `Mutex`), sem parse + reescrita a cada troca de faixa na UI.
 - Capas: miniaturas de lista decodificadas a 128px (player mantém 256px; a chave de cache inclui o tamanho) e cache LRU dimensionado a 1/8 da heap (8–64 MB) em vez de 8 MB fixos.
 
-Validação pendente: não há JDK/Android SDK/Gradle Wrapper neste ambiente para compilar localmente. Próximo passo é o run do GitHub Actions (`testDebugUnitTest` + `assembleDebug`) na branch e teste no aparelho real (abertura, busca, rolagem, play/troca), registrando run ID/SHA. Itens estruturais da Fase 2 (UI 100% em paging, fila em janela em vez da biblioteca inteira na MediaSession, sincronização incremental por diff e busca FTS) seguem na fila.
+Validação: GitHub Actions run 48703933657 na branch `feat/fase1-performance` (código no SHA 90e0d7b31ab5e57ef7085753d48a29cc856ec687) concluído com sucesso, com `testDebugUnitTest` e `assembleDebug` passando. Resta a validação no aparelho real (abertura, busca, rolagem, play/troca). Itens estruturais da Fase 2 (UI 100% em paging, fila em janela em vez da biblioteca inteira na MediaSession, sincronização incremental por diff e busca FTS) seguem na fila.
 
 ## Próxima ação
 Validar a Fase 1 no CI e no aparelho; depois auditar o estado real das funções pendentes (NM-002/NM-003), comparando código e testes atuais com a fila de requisitos.
