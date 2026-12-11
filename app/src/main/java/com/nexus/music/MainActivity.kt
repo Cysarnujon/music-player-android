@@ -91,8 +91,12 @@ private val Accent = Color(0xFFB6F36B)
 private val Muted = Color(0xFF9298A5)
 
 // Keep decoded album covers in memory so fast scrolling does not repeatedly
-// reopen audio files and decode the same artwork.
-private val artworkCache = object : LruCache<String, Bitmap>(8 * 1024) {
+// reopen audio files and decode the same artwork. Sized as 1/8 of the heap
+// (clamped to 8-64 MB): the previous fixed 8 MB held only ~30 covers, so
+// scrolling a large library constantly re-decoded artwork from disk.
+private val artworkCache = object : LruCache<String, Bitmap>(
+    (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceIn(8 * 1024, 64 * 1024)
+) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
 }
 
@@ -186,7 +190,10 @@ private fun NexusMusicApp() {
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
-    var historyEntries by remember { mutableStateOf(PlaybackHistoryStore.entries(context)) }
+    var historyEntries by remember { mutableStateOf(emptyList<PlaybackHistoryEntry>()) }
+    LaunchedEffect(Unit) {
+        historyEntries = withContext(Dispatchers.IO) { PlaybackHistoryStore.entries(context) }
+    }
     var replayGainEnabled by rememberSaveable {
         mutableStateOf(context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getBoolean("replay_gain_enabled", false))
     }
@@ -212,7 +219,7 @@ private fun NexusMusicApp() {
     }
     var permissionDenied by remember { mutableStateOf(false) }
 
-    suspend fun refreshLibrary() {
+    suspend fun refreshLibrary(forceGenreRefresh: Boolean = false) {
         libraryLoading = true
         libraryProgress = 0
         try {
@@ -230,16 +237,33 @@ private fun NexusMusicApp() {
                     coroutineScope.launch { libraryProgress = (progress * 65 / 100).coerceIn(10, 65) }
                 }
             }
-            // Load genre metadata before committing the refreshed index.
             libraryProgress = 72
-            val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
+            // Reuse genres already persisted in the local index when every scanned
+            // track already has a known genre there. The MediaStore genre lookup
+            // queries genre members once per genre, so repeating it on every warm
+            // start was pure overhead. It still runs on a cold cache, when new or
+            // genre-less tracks appear, and when the user taps "Atualizar coleção".
+            val cachedGenreById = cachedTracks.associate { it.id to it.genre }
+            val needsGenreRefresh = forceGenreRefresh || scannedTracks.any { track ->
+                val cachedGenre = cachedGenreById[track.id]
+                cachedGenre.isNullOrBlank() || cachedGenre == "Gênero não informado"
+            }
+            val genreMap = if (needsGenreRefresh) {
+                withContext(Dispatchers.IO) { loadAudioGenres(context) }
+            } else {
+                cachedGenreById
+            }
             libraryProgress = 88
             val refreshedTracks = scannedTracks.map { track ->
                 track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
             }
             // Persist only a fully completed MediaStore scan; never replace the cache on failure.
-            withContext(Dispatchers.IO) {
-                runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
+            // Skip the delete-all/insert-all rewrite when the scan matches the cached
+            // index exactly, instead of rewriting the whole table on every launch.
+            if (refreshedTracks != cachedTracks) {
+                withContext(Dispatchers.IO) {
+                    runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
+                }
             }
             tracks = refreshedTracks
             genresLoaded = true
@@ -274,11 +298,14 @@ private fun NexusMusicApp() {
                     ?: error("Não foi possível ler o arquivo selecionado.")
                 NexusBackup.restore(context, raw)
             }.getOrDefault(false)
+            val restoredHistory = if (restored) {
+                withContext(Dispatchers.IO) { PlaybackHistoryStore.entries(context) }
+            } else emptyList()
             withContext(Dispatchers.Main) {
                 if (restored) {
                     favoriteIds = loadSavedIds(context, "favorites")
                     playlists = loadSavedPlaylists(context)
-                    historyEntries = PlaybackHistoryStore.entries(context)
+                    historyEntries = restoredHistory
                     playbackSpeed = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f)
                     Toast.makeText(context, "Backup restaurado.", Toast.LENGTH_LONG).show()
                 } else Toast.makeText(context, "Arquivo de backup inválido ou incompatível.", Toast.LENGTH_LONG).show()
@@ -293,7 +320,8 @@ private fun NexusMusicApp() {
         val playlistName = pendingM3uExportName
         if (uri != null && playlistName != null) coroutineScope.launch(Dispatchers.IO) {
             val ids = if (playlistName == "♥ Favoritas") favoriteIds else playlists[playlistName] ?: emptySet()
-            val orderedTracks = ids.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+            val tracksById = tracks.associateBy { it.id }
+            val orderedTracks = ids.mapNotNull { tracksById[it] }
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
                     it.write(M3uPlaylistIO.export(context, orderedTracks))
@@ -341,7 +369,7 @@ private fun NexusMusicApp() {
             permissionGranted = true
             coroutineScope.launch {
                 genresLoaded = false
-                refreshLibrary()
+                refreshLibrary(forceGenreRefresh = true)
             }
         } else {
             permissionLauncher.launch(audioPermission())
@@ -425,13 +453,18 @@ private fun NexusMusicApp() {
         }
     }
 
+    fun recordHistory(track: MusicTrack) {
+        coroutineScope.launch {
+            historyEntries = PlaybackHistoryStore.recordAndGet(context, track)
+        }
+    }
+
     fun startQueueTrack(index: Int, startPositionMs: Long = 0L) {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
         currentTrack = selectedTrack
         applyTrackGain(selectedTrack)
-        PlaybackHistoryStore.record(context, selectedTrack)
-        historyEntries = PlaybackHistoryStore.entries(context)
+        recordHistory(selectedTrack)
         playbackPosition = startPositionMs.coerceAtLeast(0L)
         player?.let { controller ->
             val mediaItems = queueTracks.map { track ->
@@ -569,8 +602,7 @@ private fun NexusMusicApp() {
                     if (index >= 0) {
                         val transitionedTrack = queueTracks[index]
                         if (currentTrack?.id != transitionedTrack.id) {
-                            PlaybackHistoryStore.record(context, transitionedTrack)
-                            historyEntries = PlaybackHistoryStore.entries(context)
+                            recordHistory(transitionedTrack)
                         }
                         queueIndex = index
                         currentTrack = transitionedTrack
@@ -1030,7 +1062,8 @@ private fun PlaylistScreen(
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
     val isFavorites = openedPlaylist == "♥ Favoritas"
     val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
-    val selectedTracks = selectedIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    val selectedTracks = remember(selectedIds, tracksById) { selectedIds.mapNotNull { tracksById[it] } }
     var visiblePlaylistTracks by remember(openedPlaylist) { mutableIntStateOf(100) }
     val playlistListState = rememberLazyListState()
     LaunchedEffect(openedPlaylist) {
@@ -1253,11 +1286,11 @@ private fun loadLocalMusic(
 }
 
 
-private fun decodeArtwork(bytes: ByteArray): Bitmap? = runCatching {
+private fun decodeArtwork(bytes: ByteArray, maxDimension: Int = 256): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
-    while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) sample *= 2
+    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
 
@@ -1265,10 +1298,16 @@ private fun decodeArtwork(bytes: ByteArray): Bitmap? = runCatching {
 private fun TrackArtwork(
     track: MusicTrack,
     modifier: Modifier = Modifier,
-    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    maxDimension: Int = 256
 ) {
     val context = LocalContext.current
-    val artworkKey = remember(track.id, track.albumId) { if (track.albumId > 0L) "album:${track.albumId}" else "track:${track.id}" }
+    // The requested size is part of the key so a small list thumbnail never
+    // replaces the larger artwork shown in the full player (and vice versa).
+    val artworkKey = remember(track.id, track.albumId, maxDimension) {
+        val base = if (track.albumId > 0L) "album:${track.albumId}" else "track:${track.id}"
+        "$base@$maxDimension"
+    }
     var artwork by remember(artworkKey) { mutableStateOf(artworkCache.get(artworkKey)) }
     LaunchedEffect(artworkKey, track.uri) {
         artwork = artworkCache.get(artworkKey) ?: withContext(Dispatchers.IO) {
@@ -1276,12 +1315,12 @@ private fun TrackArtwork(
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(context, track.uri)
-                    retriever.embeddedPicture?.let(::decodeArtwork)
+                    retriever.embeddedPicture?.let { decodeArtwork(it, maxDimension) }
                 } finally { retriever.release() }
             }.getOrNull()
             val decoded = embedded ?: if (track.albumId > 0L) runCatching {
                 val artUri = Uri.parse("content://media/external/audio/albumart/${track.albumId}")
-                context.contentResolver.openInputStream(artUri)?.use { decodeArtwork(it.readBytes()) }
+                context.contentResolver.openInputStream(artUri)?.use { decodeArtwork(it.readBytes(), maxDimension) }
             }.getOrNull() else null
             decoded?.let { artworkCache.put(artworkKey, it) }
             decoded
@@ -1311,8 +1350,13 @@ private fun HomeScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
-    val searchableTracks = remember(tracks) {
-        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+    // Built off the main thread: concatenating a lowercase search string for
+    // every track (~12k) inside remember() janked the first composition.
+    var searchableTracks by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
+    LaunchedEffect(tracks) {
+        searchableTracks = withContext(Dispatchers.Default) {
+            tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+        }
     }
     var matchingTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var matchingGroups by remember { mutableStateOf<List<Triple<String, String, List<MusicTrack>>>>(emptyList()) }
@@ -1373,10 +1417,29 @@ private fun HomeScreen(
                 }
             }
     }
-    val albumCount = remember(tracks) { tracks.asSequence().map { it.album }.filter { it.isNotBlank() }.distinct().count() }
-    val artistCount = remember(tracks) { tracks.asSequence().map { it.artist }.filter { it.isNotBlank() }.distinct().count() }
-    val genreCount = remember(tracks) { tracks.asSequence().map { it.genre }.filter { it.isNotBlank() }.distinct().count() }
-    val yearCount = remember(tracks) { tracks.asSequence().map { it.year }.filter { it > 0 }.distinct().count() }
+    var albumCount by remember { mutableIntStateOf(0) }
+    var artistCount by remember { mutableIntStateOf(0) }
+    var genreCount by remember { mutableIntStateOf(0) }
+    var yearCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tracks) {
+        val counts = withContext(Dispatchers.Default) {
+            val albums = HashSet<String>()
+            val artists = HashSet<String>()
+            val genres = HashSet<String>()
+            val years = HashSet<Int>()
+            tracks.forEach { track ->
+                if (track.album.isNotBlank()) albums.add(track.album)
+                if (track.artist.isNotBlank()) artists.add(track.artist)
+                if (track.genre.isNotBlank()) genres.add(track.genre)
+                if (track.year > 0) years.add(track.year)
+            }
+            intArrayOf(albums.size, artists.size, genres.size, years.size)
+        }
+        albumCount = counts[0]
+        artistCount = counts[1]
+        genreCount = counts[2]
+        yearCount = counts[3]
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().background(Background),
@@ -1480,7 +1543,7 @@ private fun HomeScreen(
                                     .background(SurfaceDark).clickable { onPlay(track, matchingTracks) }.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote)
+                                TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote, maxDimension = 128)
                                 Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.Center) {
                                     Text(track.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1636,8 +1699,12 @@ private fun CollectionScreen(
         else selectedGroup = null
     }
 
-    val searchableTracks = remember(tracks) {
-        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+    // Built off the main thread for the same reason as in HomeScreen.
+    var searchableTracks by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
+    LaunchedEffect(tracks) {
+        searchableTracks = withContext(Dispatchers.Default) {
+            tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+        }
     }
     var filteredTracks by remember { mutableStateOf(tracks) }
     val displayTracks = filteredTracks
@@ -1670,24 +1737,36 @@ private fun CollectionScreen(
 
     val groupNames = groupedTracks.keys.toList()
     val isUnifiedSearch = debouncedSearchQuery.isNotBlank()
-    val unifiedSearchGroups = remember(tracks, debouncedSearchQuery) {
-        val query = debouncedSearchQuery.trim()
-        if (query.isBlank()) emptyList()
-        else {
-            listOf(
+    // Group maps are built once per library snapshot on a background dispatcher.
+    // Previously this ran four groupBy passes over every track inside remember()
+    // (main thread) on each debounced keystroke.
+    var unifiedGroupMaps by remember { mutableStateOf<Map<String, Map<String, List<MusicTrack>>>>(emptyMap()) }
+    LaunchedEffect(tracks) {
+        unifiedGroupMaps = withContext(Dispatchers.Default) {
+            if (tracks.isEmpty()) emptyMap() else mapOf(
                 "Artistas" to tracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } },
                 "Álbuns" to tracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } },
                 "Gêneros" to tracks.groupBy { it.genre.ifBlank { "Gênero não informado" } },
                 "Ano" to tracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-            ).flatMap { (type, groups) ->
-                groups.entries
-                    .filter { it.key.contains(query, ignoreCase = true) }
-                    .map { entry -> Triple(type, entry.key, entry.value) }
-            }.sortedWith(
-                compareBy<Triple<String, String, List<MusicTrack>>> {
-                    listOf("Artistas", "Álbuns", "Gêneros", "Ano").indexOf(it.first)
-                }.thenBy { it.second.lowercase() }
             )
+        }
+    }
+    var unifiedSearchGroups by remember { mutableStateOf<List<Triple<String, String, List<MusicTrack>>>>(emptyList()) }
+    LaunchedEffect(debouncedSearchQuery, unifiedGroupMaps) {
+        val query = debouncedSearchQuery.trim()
+        unifiedSearchGroups = if (query.isBlank()) emptyList() else withContext(Dispatchers.Default) {
+            val typeOrder = mapOf("Artistas" to 0, "Álbuns" to 1, "Gêneros" to 2, "Ano" to 3)
+            unifiedGroupMaps.entries
+                .flatMap { (type, groups) ->
+                    groups.entries
+                        .filter { it.key.contains(query, ignoreCase = true) }
+                        .map { entry -> Triple(type, entry.key, entry.value) }
+                }
+                .sortedWith(
+                    compareBy<Triple<String, String, List<MusicTrack>>> {
+                        typeOrder[it.first] ?: Int.MAX_VALUE
+                    }.thenBy { it.second.lowercase() }
+                )
         }
     }
     // Search narrows group tiles; opening one shows every track in that group.
@@ -2124,7 +2203,7 @@ private fun CollectionTrackRow(
             ).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote)
+        TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, maxDimension = 128)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -2497,7 +2576,7 @@ private fun MiniPlayer(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TrackArtwork(track, Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)), Icons.Rounded.MusicNote)
+            TrackArtwork(track, Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)), Icons.Rounded.MusicNote, maxDimension = 128)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
