@@ -697,7 +697,7 @@ private fun MetadataOrganizerScreen(
         )
     }
 
-    fun analyzeLocal() {
+    fun analyzeLocal(onDone: (() -> Unit)? = null) {
         analyzing = true
         cancelRequested = false
         progressText = "Analisando ${tracks.size} faixas…"
@@ -748,6 +748,7 @@ private fun MetadataOrganizerScreen(
             analyzing = false
             progressText = if (found.isEmpty()) "Nenhuma correção local encontrada. Tente a busca online para campos vazios."
             else "${found.size} correções locais encontradas. Revise abaixo antes de aplicar."
+            onDone?.invoke()
         }
     }
 
@@ -1012,13 +1013,17 @@ private fun MetadataOrganizerScreen(
                 Text("Revise as correções antes de aplicar na biblioteca", color = Color(0xFF9298A5), fontSize = 12.sp)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = ::analyzeLocal, enabled = !analyzing && !applying && tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
-                Text("Analisar biblioteca")
-            }
-            Button(onClick = ::fetchOnline, enabled = !analyzing && !applying && tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
-                Text("Buscar online")
-            }
+        Button(
+            onClick = {
+                analyzeLocal {
+                    if (!cancelRequested) fetchOnline()
+                    else progressText = "Organização cancelada."
+                }
+            },
+            enabled = !analyzing && !applying && tracks.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Organizar biblioteca")
         }
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Transparent)
@@ -1032,6 +1037,9 @@ private fun MetadataOrganizerScreen(
             OutlinedTextField(value = aiApiKey, onValueChange = { aiApiKey = it; secrets.write("ai_key", it) }, label = { Text("Chave de API") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             Button(onClick = ::analyzeWithAi, enabled = !analyzing && !applying && aiApiKey.isNotBlank() && tracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text("Analisar metadados com IA")
+            }
+            if (aiApiKey.isBlank()) {
+                Text("Sem chave a IA fica desativada — a organização acima continua funcionando sem ela (regras locais + MusicBrainz/Deezer/iTunes).", color = Color(0xFF9298A5), fontSize = 11.sp)
             }
         }
         if (analyzing || applying) {
@@ -1047,7 +1055,7 @@ private fun MetadataOrganizerScreen(
         if (grouped.isEmpty()) {
             Text(
                 if (tracks.isEmpty()) "Sua biblioteca ainda está carregando…"
-                else "Toque em “Analisar biblioteca” para encontrar correções (gêneros genéricos, nomes inconsistentes, títulos sujos). Depois, “Buscar online” completa campos vazios.",
+                else "Toque em “Organizar biblioteca” para analisar tudo de uma vez (regras locais + busca online). As correções aparecem abaixo para você revisar antes de aplicar.",
                 color = Color(0xFF9298A5), fontSize = 13.sp
             )
         } else {
