@@ -261,7 +261,7 @@ fun MetadataEditorScreen(
                     } finally { temp.delete() }
                 }
             }
-            status = if (result.isSuccess) "Metadados salvos no arquivo MP3."
+            status = if (result.isSuccess) "Metadados salvos no arquivo."
                 else "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
             busy = false
         }
@@ -444,7 +444,11 @@ private fun displayName(context: Context, uri: Uri): String? {
 }
 
 private fun copyToCache(context: Context, uri: Uri): File {
-    val temp = File.createTempFile("nexus_tag_", ".mp3", context.cacheDir)
+    // Jaudiotagger detects the format from the file extension: always using
+    // ".mp3" made FLAC/M4A/OGG edits fail to parse. Use the real extension.
+    val extension = displayName(context, uri)?.substringAfterLast('.', "mp3")
+        ?.takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
+    val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
     context.contentResolver.openInputStream(uri)?.use { input ->
         temp.outputStream().use { output -> input.copyTo(output) }
     } ?: error("Não foi possível abrir o arquivo selecionado.")

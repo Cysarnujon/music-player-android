@@ -1,6 +1,7 @@
 package com.nexus.music.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -12,6 +13,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.paging.PagingSource
 import com.nexus.music.MusicTrack
 import android.net.Uri
@@ -37,7 +40,8 @@ data class MusicTrackEntity(
     val folder: String,
     val duration: Long,
     val uri: String,
-    val albumId: Long
+    val albumId: Long,
+    @ColumnInfo(defaultValue = "0") val dateAdded: Long = 0L
 ) {
     fun toMusicTrack() = MusicTrack(
         id = id,
@@ -49,7 +53,8 @@ data class MusicTrackEntity(
         folder = folder,
         duration = duration,
         uri = Uri.parse(uri),
-        albumId = albumId
+        albumId = albumId,
+        dateAdded = dateAdded
     )
 
     companion object {
@@ -63,7 +68,8 @@ data class MusicTrackEntity(
             folder = track.folder,
             duration = track.duration,
             uri = track.uri.toString(),
-            albumId = track.albumId
+            albumId = track.albumId,
+            dateAdded = track.dateAdded
         )
     }
 }
@@ -184,11 +190,19 @@ interface MusicTrackDao {
     }
 }
 
-@Database(entities = [MusicTrackEntity::class], version = 1, exportSchema = false)
+@Database(entities = [MusicTrackEntity::class], version = 2, exportSchema = false)
 abstract class MusicLibraryDatabase : RoomDatabase() {
     abstract fun musicTrackDao(): MusicTrackDao
 
     companion object {
+        // The library DB is a rebuildable cache of MediaStore, but a plain
+        // ADD COLUMN migration is trivial and preserves the cache on upgrade.
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE music_tracks ADD COLUMN dateAdded INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile private var INSTANCE: MusicLibraryDatabase? = null
 
         fun getInstance(context: Context): MusicLibraryDatabase =
@@ -197,7 +211,7 @@ abstract class MusicLibraryDatabase : RoomDatabase() {
                     context.applicationContext,
                     MusicLibraryDatabase::class.java,
                     "nexus_music_library.db"
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
     }
 }
