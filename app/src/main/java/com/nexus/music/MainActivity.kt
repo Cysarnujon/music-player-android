@@ -1743,6 +1743,44 @@ private fun HomeScreen(
         val seed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR) + 777L
         tracks.filter { it.id !in heardIds }.shuffled(kotlin.random.Random(seed)).take(20)
     }
+    // Category mixes (artist/album/genre/decade/playlist), date-seeded shuffles
+    // derived entirely from the local library and history.
+    val homeMixes = remember(tracks, topArtists, playlists, tracksById, historyEntries) {
+        val calendar = Calendar.getInstance()
+        val daySeed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR)
+        val mixes = mutableListOf<Triple<String, String, List<MusicTrack>>>()
+        topArtists.take(3).forEach { (artistName, _) ->
+            val list = tracks.filter { it.artist == artistName }
+                .shuffled(kotlin.random.Random(daySeed + artistName.hashCode())).take(50)
+            if (list.isNotEmpty()) mixes += Triple("Mix $artistName", "Artista", list)
+        }
+        tracks.groupBy { it.genre }.entries
+            .filter { (genreName, list) -> genreName.isNotBlank() && !genreName.equals("Gênero não informado", ignoreCase = true) && list.size >= 3 }
+            .sortedByDescending { it.value.size }.take(3)
+            .forEach { (genreName, list) ->
+                mixes += Triple("Mix $genreName", "Gênero", list.shuffled(kotlin.random.Random(daySeed + genreName.hashCode())).take(50))
+            }
+        tracks.filter { it.year > 0 }.groupBy { (it.year / 10) * 10 }.entries
+            .filter { it.value.size >= 10 }
+            .sortedByDescending { it.value.size }.take(2)
+            .forEach { (decade, list) ->
+                mixes += Triple("Anos $decade", "Década", list.shuffled(kotlin.random.Random(daySeed + decade.toLong())).take(50))
+            }
+        val albumPlayCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.let { it.artist to it.album } }.eachCount()
+        val topAlbumKeys = (albumPlayCounts.entries.filter { it.key != null }.sortedByDescending { it.value }.mapNotNull { it.key } +
+            tracks.groupBy { it.artist to it.album }.entries.sortedByDescending { it.value.size }.map { it.key })
+            .distinct().take(2)
+        topAlbumKeys.forEach { (artistName, albumName) ->
+            val list = tracks.filter { it.artist == artistName && it.album == albumName }
+                .shuffled(kotlin.random.Random(daySeed + (artistName + albumName).hashCode())).take(50)
+            if (list.size >= 2) mixes += Triple(albumName, "Álbum • $artistName", list)
+        }
+        playlists.entries.take(3).forEach { (name, ids) ->
+            val list = ids.mapNotNull { tracksById[it] }.shuffled(kotlin.random.Random(daySeed + name.hashCode())).take(50)
+            if (list.isNotEmpty()) mixes += Triple("Mix $name", "Playlist", list)
+        }
+        mixes
+    }
 
     LazyColumn(
         state = homeListState,
@@ -1984,6 +2022,23 @@ private fun HomeScreen(
                         }
                         if (notHeardMix.isNotEmpty()) {
                             HomeMixCard("Não ouvidas há tempo", "Fora do seu histórico", notHeardMix.first(), Modifier.weight(1f)) { onPlay(notHeardMix.first(), notHeardMix) }
+                        }
+                    }
+                }
+            }
+        }
+        if (homeMixes.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Mixes para você", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(homeMixes, key = { "${it.second}:${it.first}" }) { (label, category, mixTracks) ->
+                            Column(Modifier.width(140.dp).clickable { mixTracks.firstOrNull()?.let { onPlay(it, mixTracks) } }) {
+                                TrackArtwork(mixTracks.first(), Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.AutoAwesome, maxDimension = 256)
+                                Spacer(Modifier.height(8.dp))
+                                Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$category • ${mixTracks.size} faixas", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
