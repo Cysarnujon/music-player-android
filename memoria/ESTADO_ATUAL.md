@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 61477098df36dcb03be8a4d9cc96492b99b5438c (branch feat/editor-biblioteca-metadados; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48985411269 — SUCCESS (branch feat/editor-biblioteca-metadados, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1) e 48985411269 (Editor biblioteca+Deezer/iTunes).
+- Último SHA observado: e65c77c3e04b2fff03d6bc1aec6feef8998bb6c9 (branch feat/genero-por-artista; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48988123123 — SUCCESS (branch feat/genero-por-artista, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1), 48985411269 (Editor biblioteca+Deezer/iTunes) e 48988123123 (gênero por artista).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -109,6 +109,7 @@ Branch `feat/editor-biblioteca-metadados` (empilhada sobre o Premium-1):
 - **Busca de metadados sem chave** (`MetadataLookupService`): Deezer (`/search` + detalhe do álbum para ano/gênero) e iTunes Search (`country=BR`, capa 600px), por título+artista atuais; capas baixadas como bitmap. Na UI, seção “Metadados online” com cards de sugestão (fonte, álbum, ano, duração, capa) — tocar numa sugestão preenche os campos para revisão antes de salvar, mesmo padrão do reconhecimento AcoustID existente.
 - **Decisões registradas a pedido do usuário** (2026-12-12): sem vídeo no escopo Premium; Spotify/YouTube Music **não** implementados — Spotify exigiria credenciais do usuário no editor (viável, mas Deezer/iTunes cobrem o caso sem chave) e YouTube Music não tem API oficial (só endpoints não-oficiais frágeis/contra os termos).
 - Validação CI: run 48985411269 com sucesso na primeira tentativa.
+- **Gênero reconhecido pelo artista** (branch `feat/genero-por-artista`, a pedido do usuário após ver “Brazilian Music” num teste): quando o gênero da sugestão é genérico ou vazio, o `MetadataLookupService` resolve o estilo do artista — primeiro um mapa curado de artistas brasileiros conhecidos (Gusttavo Lima → Sertanejo, Wesley Safadão → Forró, Chico Buarque → MPB, Matuê → Trap etc., chave normalizada sem acentos), depois os gêneros do artista no MusicBrainz (score ≥ 85, tags genéricas puladas, tags EN mapeadas para rótulos PT-BR, throttle de 1s entre chamadas por cortesia à API). Gênero específico de catálogo não é sobrescrito. O card da sugestão agora exibe o gênero para conferência antes de aplicar. CI: run 48988123123 com sucesso; aguarda teste no aparelho (ex.: faixa do Gusttavo Lima deve sugerir “Sertanejo”).
 
 ## Próxima ação
 Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home, restauração da sessão de reprodução e recursos Premium-1 (playlists inteligentes, cor da capa, compartilhar/toque/excluir). Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
