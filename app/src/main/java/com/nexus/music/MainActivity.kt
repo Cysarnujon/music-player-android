@@ -1369,6 +1369,7 @@ private fun setTrackAsRingtone(context: android.content.Context, track: MusicTra
     }
     val success = runCatching {
         RingtoneManager.setActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE, track.uri)
+        true
     }.getOrDefault(false)
     Toast.makeText(
         context,
@@ -2500,7 +2501,7 @@ private fun CollectionTrackRow(
     fun deleteTrackFile() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
-                val request = context.contentResolver.createDeleteRequest(listOf(track.uri))
+                val request = MediaStore.createDeleteRequest(context.contentResolver, listOf(track.uri))
                 deleteFileLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
             }.onFailure {
                 Toast.makeText(context, "Não foi possível excluir este arquivo.", Toast.LENGTH_SHORT).show()
