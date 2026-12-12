@@ -50,7 +50,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.snapshots.SnapshotMutableStateList
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -189,7 +189,7 @@ private fun NexusMusicApp() {
     // system saved instance state (permission dialog/background/rotation),
     // closing the app on launch from run #193 onward. listSaver is required.
     val tabBackStack = rememberSaveable(
-        saver = listSaver<SnapshotMutableStateList<String>, String>(
+        saver = listSaver<SnapshotStateList<String>, String>(
             save = { it.toList() },
             restore = { saved -> mutableStateListOf<String>().apply { addAll(saved) } }
         )
