@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 84c2681bec5ebf8032d187a4304990b90dee3942 (branch feat/design-minimalista; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48968922707 — SUCCESS (branch feat/design-minimalista, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b) e 48968922707 (design).
+- Último SHA observado: 818d1f188d063ec2146367b8a6af8bf24517a889 (branch fix/navegacao-busca; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48971614045 — SUCCESS (branch fix/navegacao-busca, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design) e 48971614045 (navegação/busca).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -66,5 +66,18 @@ Branch `feat/design-minimalista` (empilhada sobre a Fase 2), somente visual, sem
 - Validação CI: run 48968922707 com sucesso (a primeira tentativa, run 48968781761, falhou por falta do import `Modifier.border`, corrigido em `84c2681`).
 - Fora do escopo desta rodada (decisão registrada do usuário): telas secundárias (Letras, Estatísticas, Equalizador, Backup, Servidores, Downloads) mantêm o visual anterior.
 
+## Navegação entre abas e busca da Home — correção (aguarda aparelho)
+
+Branch `fix/navegacao-busca` (empilhada sobre o design), somente `MainActivity.kt`:
+
+- Busca da Home com estado explícito de abertura: fecha ao tocar fora, voltar, limpar ou escolher; ao escolher, limpa o texto — não ressuscita ao voltar para o Início (antes o menu reabria sozinho via `rememberSaveable` e só fechava com menos de 2 letras).
+- Resultados de grupo são concretos (artista/álbum/gênero/ano específico que casa com a busca): tocar abre a Biblioteca já na categoria e dentro daquele grupo. Tocar numa música toca e abre a Biblioteca filtrada pelo título dela, com a faixa destacada. Tocar numa playlist abre diretamente aquela playlist.
+- Pedidos Home→Biblioteca viraram evento único com nonce (`CollectionNavigationRequest`), consumido ao aplicar: repetir o toque no mesmo card sempre funciona, reentrar na aba preserva a navegação manual (sem ressuscitar grupo/busca antigos) e pedido sem busca relacionada limpa o texto da Coleção.
+- "Início" (barra inferior) e o toque no mini-player agora limpam a tela lateral aberta antes de navegar (antes a tela lateral ficava por cima e a ação parecia travada).
+- Pilha de abas salva junto do estado e ir para o Início a reinicia: voltar de qualquer aba vai ao Início uma vez, sem ping-pong; o redirecionamento legado mantém `[Início, Biblioteca]`.
+- Nova entrada "Playlists" no menu lateral (abre a lista de playlists).
+- Validação CI: run 48971614045 com sucesso.
+- Fora do escopo aprovado: restaurar faixa/mini-player após a morte do processo com o serviço tocando (item 6 da auditoria de navegação) — permanece para rodada futura.
+
 ## Próxima ação
-Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental) e o novo visual de linhas finas nas telas principais — conferir contraste das hairlines e do accent suave, inclusive sob luz forte. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
+Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas e repetição dos cards da Home. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
