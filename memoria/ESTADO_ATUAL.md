@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 42e4aabbbf2aa8e69abcc3a9bc96af8696142509 (branch fix/crash-inicializacao; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48978549808 — SUCCESS (branch fix/crash-inicializacao, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido) e 48978549808 (listSaver na pilha de abas).
+- Último SHA observado: d36b351f52dbce96ae04db49c63cc2e0d35f8197 (branch feat/premium-musica-1; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48981581084 — SUCCESS (branch feat/premium-musica-1, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver) e 48981581084 (Premium-1).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -88,5 +88,17 @@ Branch `fix/restaurar-sessao` (empilhada sobre o fix de navegação), somente `M
 - Limites honestos: a fila recuperada é a janela da timeline (±250 faixas da Fase 2), usada também como ordem original de fallback; se o processo inteiro morre, o serviço morre junto e não há o que recuperar.
 - Validação CI: run 48972481349 com sucesso, **mas o APK do run #194 fechou ao abrir no aparelho (Android 16, instalação limpa)**. Bisecção pelos runs: #188 (Fase 1), #190 (Fase 2) e #193 (design+navegação) abrem; o #194 difere do #193 apenas pelo efeito de recuperação. Correção na branch `fix/crash-inicializacao`: efeito chaveado em `tracks.isNotEmpty()` (sem a lista de 12 mil como chave) e leituras do controller dentro de `runCatching` — a recuperação é best-effort e nunca derruba a abertura. CI: run 48973832042 (run #195) com sucesso, **mas o #195 também fechou ao abrir no aparelho**. Investigação posterior no fonte oficial do `runtime-saveable` 1.7.5 encontrou a causa raiz no commit de navegação (#193): `rememberSaveable { mutableStateListOf(...) }` na pilha de abas **sem saver** — a 1.7.5 não tem saver automático para `SnapshotStateList` (o `AutoSaver` é identidade e o registro lança `IllegalArgumentException` ao salvar o estado: diálogo de permissão, segundo plano, rotação). Isso também explica o #193 "abrir" em teste curto sem salvar estado. Correção: `listSaver` convertendo para/de `List<String>` (`e261202` + ajuste de nome do tipo em `42e4aab`); CI run 48978549808 (run #198) com sucesso, aguarda reteste no aparelho. O efeito de restauração segue removido e só deve voltar com o listSaver validado no aparelho — provável que fosse inocente, mas não religar sem teste.
 
+## Premium — Fase 1 (só música, sem vídeo) (aguarda aparelho)
+
+Branch `feat/premium-musica-1` (empilhada sobre o fix de crash), inspirada nos recursos de música de Lark Player/Pulsar/VLC (sem vídeo, sem anúncios):
+
+- Playlists inteligentes na tela Playlists (estilo Pulsar): **Mais tocadas** e **Tocadas recentemente** derivadas do histórico, **Últimas adições** pelo novo campo `dateAdded` (MediaStore `DATE_ADDED`; Room schema v2 com migração `ADD COLUMN` — o banco é cache reconstruível e playlists/favoritos vivem em SharedPrefs, não no Room). Itens abrem como playlists normais (play/tocar fila) sem ações de remover/renomear/exportar.
+- Utilitários nas linhas de faixa e no player: **Compartilhar** (intent de áudio com permissão temporária), **Definir como toque** (`RingtoneManager` + fluxo de permissão `WRITE_SETTINGS` quando necessário) e **Excluir arquivo** (`MediaStore.createDeleteRequest` no API 30+ com confirmação do sistema; fallback de deleção direta abaixo disso).
+- **Cor da capa no player** (vitrine do Lark): cor média amostrada da arte já decodificada tingindo botão de play, progresso do player completo e barrinha do mini-player, com fallback para o verde-limão em capas extremas e cor de conteúdo por luminância.
+- Editor de metadados: temp agora usa a **extensão real do arquivo** (antes sempre `.mp3`, o que quebrava leitura de tags FLAC/M4A/OGG no Jaudiotagger).
+- CI: **assinatura debug estável** via cache do GitHub Actions (`~/.android/debug.keystore` gerado uma vez e restaurado nas runs seguintes) — builds consecutivos passam a instalar como atualização por cima, sem desinstalar; `setup-java` atualizado para v5.
+- Validação CI: primeira tentativa (run 48981324480) falhou na compilação (retorno `void` do `setActualDefaultRingtoneUri` e API correta `MediaStore.createDeleteRequest(resolver, uris)`), corrigido em `d36b351`; run 48981581084 com sucesso.
+- Pendente: reteste no aparelho (inclui a confirmação do build com `listSaver`, run #198, que ficou sem resposta). Próximas frentes Premium não iniciadas: temas claro/escuro, visualizador/gestos no player, capas online/imagem de artista, Android Auto, Chromecast, FTS.
+
 ## Próxima ação
-Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home e restauração da sessão de reprodução. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
+Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home, restauração da sessão de reprodução e recursos Premium-1 (playlists inteligentes, cor da capa, compartilhar/toque/excluir). Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
