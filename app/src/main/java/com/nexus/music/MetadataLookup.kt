@@ -250,3 +250,122 @@ object MetadataLookupService {
         }
     }
 }
+
+data class AiProposedTags(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val year: String = "",
+    val genre: String = ""
+)
+
+/**
+ * On-demand AI metadata analysis via any OpenAI-compatible chat-completions
+ * endpoint (OpenAI, Gemini's OpenAI-compatible endpoint, OpenRouter...).
+ * The user supplies their own API key in the app; nothing runs in the
+ * background — batches are only sent when the user taps the button, and
+ * results come back as reviewable suggestions, never auto-applied.
+ */
+object AiMetadataAnalyzer {
+    suspend fun analyze(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        tracks: List<MusicTrack>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false }
+    ): Map<Long, AiProposedTags> = withContext(Dispatchers.IO) {
+        val results = mutableMapOf<Long, AiProposedTags>()
+        val batches = tracks.chunked(40)
+        batches.forEachIndexed { index, batch ->
+            if (isCancelled()) return@withContext results
+            onProgress(index + 1, batches.size)
+            runCatching { requestBatch(baseUrl, apiKey, model, batch) }
+                .onSuccess { results.putAll(it) }
+            if (index < batches.lastIndex) kotlinx.coroutines.delay(600L)
+        }
+        results
+    }
+
+    private fun requestBatch(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        batch: List<MusicTrack>
+    ): Map<Long, AiProposedTags> {
+        val tracksJson = org.json.JSONArray().apply {
+            batch.forEach { track ->
+                put(JSONObject().apply {
+                    put("id", track.id)
+                    put("title", track.title)
+                    put("artist", track.artist)
+                    put("album", track.album)
+                    put("year", if (track.year > 0) track.year.toString() else "")
+                    put("genre", track.genre)
+                })
+            }
+        }
+        val systemPrompt = "Você é um organizador de metadados musicais. " +
+            "Receberá um array JSON de faixas com id, title, artist, album, year e genre atuais (podem estar vazios, genéricos ou sujos). " +
+            "Para cada faixa, devolva as melhores correções possíveis usando seu conhecimento sobre os artistas. " +
+            "Regras: genre deve ser o estilo específico do artista em português (ex.: Sertanejo, Pagode, Forró, MPB, Samba, Trap, Funk, Gospel, Axé, Pop, Rock); " +
+            "normalize o nome do artista (caixa correta, sem partes de feat.); " +
+            "limpe títulos removendo sufixos promocionais (Official Video/Audio, clipe oficial) e prefixos numéricos; " +
+            "preencha year apenas se tiver confiança razoável, senão deixe vazio. " +
+            "Responda SOMENTE com um array JSON (sem texto antes ou depois), um objeto por faixa com as chaves id, title, artist, album, year, genre. " +
+            "Campos que não devem mudar podem vir vazios."
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("temperature", 0.2)
+            put(
+                "messages", org.json.JSONArray()
+                    .put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                    .put(JSONObject().apply { put("role", "user"); put("content", tracksJson.toString()) })
+            )
+        }
+        val endpoint = baseUrl.trim().trimEnd('/')
+        val url = if (endpoint.endsWith("/chat/completions")) endpoint else "$endpoint/chat/completions"
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 90000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("User-Agent", "NexusMusic/1.0 (+https://github.com/Cysarnujon/music-player-android)")
+        }
+        try {
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val responseText = if (connection.responseCode in 200..299) {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                val errorBody = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                error("HTTP ${connection.responseCode}: ${errorBody.take(300)}")
+            }
+            val content = JSONObject(responseText)
+                .optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.optString("content").orEmpty()
+            val start = content.indexOf('[')
+            val end = content.lastIndexOf(']')
+            require(start >= 0 && end > start) { "Resposta da IA sem lista JSON." }
+            val items = org.json.JSONArray(content.substring(start, end + 1))
+            val results = mutableMapOf<Long, AiProposedTags>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val id = item.optLong("id")
+                if (id == 0L) continue
+                val year = item.optString("year").trim().takeIf { it.matches(Regex("\\d{4}")) } ?: ""
+                results[id] = AiProposedTags(
+                    title = item.optString("title").trim(),
+                    artist = item.optString("artist").trim(),
+                    album = item.optString("album").trim(),
+                    year = year,
+                    genre = item.optString("genre").trim()
+                )
+            }
+            return results
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

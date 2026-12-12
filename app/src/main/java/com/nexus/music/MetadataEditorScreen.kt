@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.clip
@@ -669,6 +670,10 @@ private fun MetadataOrganizerScreen(
     var pendingApplyAfterWriteGrant by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf("") }
     val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    val secrets = remember { AcoustIdSecretsStore(context) }
+    var aiBaseUrl by remember { mutableStateOf(secrets.read("ai_base").ifBlank { "https://api.openai.com/v1" }) }
+    var aiModel by remember { mutableStateOf(secrets.read("ai_model").ifBlank { "gpt-4o-mini" }) }
+    var aiApiKey by remember { mutableStateOf(secrets.read("ai_key")) }
 
     fun addCorrection(
         list: MutableList<MetadataCorrection>,
@@ -820,6 +825,73 @@ private fun MetadataOrganizerScreen(
         }
     }
 
+    fun analyzeWithAi() {
+        if (aiApiKey.isBlank()) {
+            progressText = "Informe sua chave de API de IA no cartão acima."
+            Toast.makeText(context, "Informe sua chave de API de IA.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val targets = tracks.filter { track ->
+            track.artist.isBlank() || track.artist == "Artista desconhecido" ||
+                track.album.isBlank() || track.album == "Álbum desconhecido" ||
+                track.year == 0 || MetadataLookupService.isGenericGenre(track.genre) ||
+                cleanTrackTitle(track.title) != track.title
+        }
+        if (targets.isEmpty()) {
+            progressText = "Nenhuma faixa com problemas encontrada para a IA analisar."
+            return
+        }
+        analyzing = true
+        cancelRequested = false
+        progressText = "IA analisando ${targets.size} faixas…"
+        scope.launch {
+            val result = runCatching {
+                AiMetadataAnalyzer.analyze(
+                    baseUrl = aiBaseUrl,
+                    apiKey = aiApiKey.trim(),
+                    model = aiModel.trim().ifBlank { "gpt-4o-mini" },
+                    tracks = targets,
+                    onProgress = { done, total -> progressText = "IA analisando lote $done/$total…" },
+                    isCancelled = { cancelRequested }
+                )
+            }
+            result.onSuccess { proposals ->
+                val existingIds = suggestions.mapTo(HashSet()) { it.id }
+                val additions = mutableListOf<MetadataCorrection>()
+                fun propose(track: MusicTrack, field: String, current: String, proposed: String, applies: Boolean) {
+                    if (!applies) return
+                    val id = "${track.id}:$field"
+                    if (id in existingIds) return
+                    if (proposed.isBlank() || proposed == current) return
+                    existingIds += id
+                    additions += MetadataCorrection(id, track.id, track.title, track.artist, field, current, proposed, "Sugerido por IA")
+                }
+                targets.forEach { track ->
+                    val proposed = proposals[track.id] ?: return@forEach
+                    propose(track, "genre", track.genre, proposed.genre,
+                        proposed.genre.isNotBlank() && MetadataLookupService.normalizeName(proposed.genre) != MetadataLookupService.normalizeName(track.genre))
+                    propose(track, "artist", track.artist, proposed.artist,
+                        proposed.artist.isNotBlank() && proposed.artist != track.artist)
+                    propose(track, "album", track.album, proposed.album,
+                        proposed.album.isNotBlank() && proposed.album != track.album)
+                    propose(track, "title", track.title, proposed.title,
+                        proposed.title.isNotBlank() && proposed.title != track.title)
+                    propose(track, "year", if (track.year > 0) track.year.toString() else "", proposed.year,
+                        proposed.year.isNotBlank() && (track.year == 0 || proposed.year != track.year.toString()))
+                }
+                suggestions = suggestions + additions
+                selectedIds = selectedIds + additions.map { it.id }
+                analyzing = false
+                progressText = if (cancelRequested) "IA cancelada. ${additions.size} sugestões encontradas até aqui."
+                else "IA concluída: ${additions.size} sugestões novas. Revise antes de aplicar."
+            }.onFailure { error ->
+                analyzing = false
+                progressText = "Falha na IA: ${error.message ?: "erro desconhecido"}"
+                Toast.makeText(context, "Falha na análise com IA.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     fun queryDataPath(uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(android.provider.MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
             if (cursor.moveToNext()) cursor.getString(0) else null
@@ -946,6 +1018,20 @@ private fun MetadataOrganizerScreen(
             }
             Button(onClick = ::fetchOnline, enabled = !analyzing && !applying && tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
                 Text("Buscar online")
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Transparent)
+                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(16.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Inteligência artificial (opcional)", color = Color(0xFFB6F36B), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("Com sua chave de API (OpenAI, Gemini ou OpenRouter), a IA analisa só as faixas com problema e sugere correções para você revisar. Nada roda em segundo plano: só quando você toca no botão. A chave fica salva só neste aparelho.", color = Color(0xFF9298A5), fontSize = 12.sp)
+            OutlinedTextField(value = aiBaseUrl, onValueChange = { aiBaseUrl = it; secrets.write("ai_base", it) }, label = { Text("URL base da API") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = aiModel, onValueChange = { aiModel = it; secrets.write("ai_model", it) }, label = { Text("Modelo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = aiApiKey, onValueChange = { aiApiKey = it; secrets.write("ai_key", it) }, label = { Text("Chave de API") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            Button(onClick = ::analyzeWithAi, enabled = !analyzing && !applying && aiApiKey.isNotBlank() && tracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Text("Analisar metadados com IA")
             }
         }
         if (analyzing || applying) {
