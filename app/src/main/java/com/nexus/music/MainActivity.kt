@@ -90,6 +90,12 @@ private val SurfaceDark = Color(0xFF171A22)
 private val Accent = Color(0xFFB6F36B)
 private val Muted = Color(0xFF9298A5)
 
+// Minimalist thin-line tokens: hairline borders instead of filled cards, and
+// the accent used only as a subtle tint/border (solid accent fills removed).
+private val Hairline = Color(0x1FFFFFFF)
+private val AccentTint = Color(0x14B6F36B)
+private val AccentBorder = Color(0x4DB6F36B)
+
 // Only this slice of the logical queue (around the current track) is loaded
 // into the player as MediaItems; the window slides near its edges. Sending
 // the whole library (up to ~12k items) on every play tap froze the UI.
@@ -730,7 +736,7 @@ private fun NexusMusicApp() {
         drawerState = drawerState,
         gesturesEnabled = !showFullPlayer,
         drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = SurfaceDark) {
+            ModalDrawerSheet(drawerContainerColor = Background) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp)) {
                     Text("NEXUS MUSIC", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Text("Acesso rápido", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -741,7 +747,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Fila",
                     onClick = { sideDestination = "Fila"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
@@ -749,7 +755,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Equalizador",
                     onClick = { sideDestination = "Equalizador"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
@@ -757,7 +763,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Espacial",
                     onClick = { sideDestination = "Espacial"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.BlurOn, contentDescription = null) },
@@ -765,7 +771,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Crossfade",
                     onClick = { sideDestination = "Crossfade"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.History, contentDescription = null) },
@@ -773,7 +779,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Histórico",
                     onClick = { sideDestination = "Histórico"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Backup, contentDescription = null) },
@@ -781,7 +787,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Backup",
                     onClick = { sideDestination = "Backup"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
@@ -789,7 +795,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Downloads",
                     onClick = { sideDestination = "Downloads"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
@@ -797,7 +803,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Servidores",
                     onClick = { sideDestination = "Servidores"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
@@ -809,7 +815,7 @@ private fun NexusMusicApp() {
                         coroutineScope.launch { drawerState.close() }
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
@@ -821,7 +827,7 @@ private fun NexusMusicApp() {
                         coroutineScope.launch { drawerState.close() }
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
             }
         }
@@ -844,6 +850,7 @@ private fun NexusMusicApp() {
             },
             bottomBar = {
                 if (!showFullPlayer) Column {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
                     currentTrack?.let { track ->
                         MiniPlayer(
                             track = track,
@@ -858,7 +865,7 @@ private fun NexusMusicApp() {
                             onOpen = { showFullPlayer = true }
                         )
                     }
-                    NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
+                    NavigationBar(containerColor = Background, contentColor = Muted) {
                         NavigationBarItem(
                             selected = selectedTab == "Início",
                             onClick = { navigateToTab("Início") },
@@ -866,7 +873,7 @@ private fun NexusMusicApp() {
                             label = { Text("Início", fontSize = 10.sp) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Accent, selectedTextColor = Accent,
-                                indicatorColor = Color(0xFF293322), unselectedIconColor = Muted,
+                                indicatorColor = AccentTint, unselectedIconColor = Muted,
                                 unselectedTextColor = Muted
                             )
                         )
@@ -1116,7 +1123,7 @@ private fun PlaylistScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (openedPlaylist != null) IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Voltar", tint = Color.White) }
             Column(Modifier.weight(1f)) {
-                Text(if (openedPlaylist == null) "Suas playlists" else openedPlaylist, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text(if (openedPlaylist == null) "Suas playlists" else openedPlaylist, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
                 Text(if (openedPlaylist == null) "Organize suas músicas" else "${selectedTracks.size} músicas", color = Muted, fontSize = 12.sp)
             }
             if (openedPlaylist == null) {
@@ -1153,7 +1160,7 @@ private fun PlaylistScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(selectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) Color(0xFF293322) else SurfaceDark).clickable { onPlay(track, selectedTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) AccentTint else Color.Transparent).border(1.dp, if (track.id == currentTrackId) AccentBorder else Hairline, RoundedCornerShape(14.dp)).clickable { onPlay(track, selectedTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (track.id == currentTrackId) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1210,7 +1217,7 @@ private fun PlaylistRow(
     name: String, count: Int, favorite: Boolean, onClick: () -> Unit,
     onRename: () -> Unit = {}, onDelete: () -> Unit = {}
 ) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(14.dp)).padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -1359,12 +1366,16 @@ private fun TrackArtwork(
             decoded
         }
     }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
+    Box(
+        modifier.clip(RoundedCornerShape(10.dp)).background(SurfaceDark).padding(1.dp)
+            .border(1.dp, Hairline, RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center
+    ) {
         val image = artwork
         if (image != null) {
             Image(image.asImageBitmap(), contentDescription = "Capa de ${track.album}", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            Icon(fallbackIcon, null, tint = Accent, modifier = Modifier.fillMaxSize(0.48f))
+            Icon(fallbackIcon, null, tint = Muted, modifier = Modifier.fillMaxSize(0.48f))
         }
     }
 }
@@ -1477,14 +1488,14 @@ private fun HomeScreen(
     ) {
         if (loadingProgress != null) {
             item {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceDark).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Carregando sua coleção...", color = Color.White, fontSize = 12.sp)
                         Text("$loadingProgress%", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     LinearProgressIndicator(
                         progress = { loadingProgress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                        modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape),
                         color = Accent,
                         trackColor = Color(0xFF343A45)
                     )
@@ -1497,7 +1508,7 @@ private fun HomeScreen(
                     Text("NEXUS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                     Text("MUSIC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
                 }
-                Box(Modifier.size(44.dp).clip(CircleShape).background(SurfaceDark), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(CircleShape).background(Color.Transparent).border(1.dp, Hairline, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Headphones, null, tint = Accent)
                 }
             }
@@ -1518,7 +1529,12 @@ private fun HomeScreen(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(18.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = AccentBorder, unfocusedBorderColor = Hairline,
+                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent
+                    )
                 )
                 DropdownMenu(
                     expanded = query.length >= 2,
@@ -1621,12 +1637,12 @@ private fun HomeScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("TOCANDO AGORA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("TOCANDO AGORA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SurfaceDark).padding(16.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(20.dp)).padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(AccentTint), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.GraphicEq, null, tint = Accent, modifier = Modifier.size(30.dp))
                     }
                     Column(Modifier.weight(1f).padding(start = 13.dp)) {
@@ -1649,7 +1665,7 @@ private fun QuickCard(
     onClick: () -> Unit
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(SurfaceDark).clickable(onClick = onClick).padding(14.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(icon, null, tint = Accent, modifier = Modifier.size(23.dp))
@@ -1832,7 +1848,7 @@ private fun CollectionScreen(
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(category, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                Text(category, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     when (category) {
                         "Músicas" -> "${tracks.size} músicas"
@@ -1850,7 +1866,7 @@ private fun CollectionScreen(
         }
         if (selectedTrackIds.isNotEmpty()) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF293322)).padding(8.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(AccentTint).border(1.dp, AccentBorder, RoundedCornerShape(12.dp)).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1887,7 +1903,7 @@ private fun CollectionScreen(
                     },
                     label = { Text(item, fontSize = 12.sp) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFF293322),
+                        selectedContainerColor = AccentTint,
                         selectedLabelColor = Accent,
                         labelColor = Muted
                     )
@@ -1906,14 +1922,15 @@ private fun CollectionScreen(
                 }
             },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF343A46),
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                focusedBorderColor = AccentBorder, unfocusedBorderColor = Hairline,
                 focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent
             )
         )
         Spacer(Modifier.height(14.dp))
         when {
             !permissionGranted -> Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(18.dp)).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(Icons.Rounded.FolderOpen, null, tint = Accent, modifier = Modifier.size(36.dp))
@@ -1990,7 +2007,8 @@ private fun CollectionScreen(
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(SurfaceDark)
+                                        .background(Color.Transparent)
+                                        .border(1.dp, Hairline, RoundedCornerShape(12.dp))
                                         .clickable {
                                             category = type
                                             selectedGroup = name
@@ -2000,7 +2018,7 @@ private fun CollectionScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
-                                        Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)),
+                                        Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(AccentTint),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
@@ -2084,13 +2102,14 @@ private fun CollectionScreen(
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(SurfaceDark)
+                                    .background(Color.Transparent)
+                                    .border(1.dp, Hairline, RoundedCornerShape(14.dp))
                                     .clickable { selectedGroup = name }
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF293322)),
+                                    Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(AccentTint),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
@@ -2261,7 +2280,8 @@ private fun CollectionTrackRow(
     var showAddDialog by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(if (isSelected || isCurrentTrack) Color(0xFF293322) else SurfaceDark)
+            .background(if (isSelected || isCurrentTrack) AccentTint else Color.Transparent)
+            .border(1.dp, if (isSelected || isCurrentTrack) AccentBorder else Hairline, RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = { if (selectionMode) onToggleSelection(track) else onPlay(track) },
                 onLongClick = { onToggleSelection(track) }
@@ -2270,7 +2290,7 @@ private fun CollectionTrackRow(
     ) {
         TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, maxDimension = 128)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Text("${track.artist} • ${track.album}", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -2589,7 +2609,7 @@ private fun FullPlayerScreen(
         TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(28.dp)), Icons.Rounded.Album)
         Spacer(Modifier.weight(0.7f))
         Column(Modifier.fillMaxWidth()) {
-            Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(24.dp))
@@ -2636,7 +2656,7 @@ private fun MiniPlayer(
     onNext: () -> Unit, onOpen: () -> Unit
 ) {
     val progress = (position.toFloat() / track.duration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-    Column(Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen)) {
+    Column(Modifier.fillMaxWidth().background(Background).clickable(onClick = onOpen)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
