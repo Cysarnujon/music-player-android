@@ -69,6 +69,7 @@ import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Metadata editor (rewritten simple version).
@@ -508,9 +509,14 @@ private fun writeTempBackToUri(context: Context, uri: Uri, temp: File) {
             output.use { out -> temp.inputStream().use { it.copyTo(out) } }
             if (mode == "w") {
                 runCatching {
-                    context.contentResolver.openFileDescriptor(uri, "w")?.use { pfd ->
-                        pfd.fileChannel.truncate(temp.length())
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "w")
+                    if (pfd != null) {
+                        FileOutputStream(pfd.fileDescriptor).use { fos ->
+                            fos.channel.truncate(temp.length())
+                        }
+                        pfd.close()
                     }
+                    Unit
                 }
             }
             return
