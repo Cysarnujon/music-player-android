@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 2ddddde18b4315bc78e9b38ff7b6e27633ea2d28 (branch feat/mixes-e-organizador; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48994011329 — SUCCESS (branch feat/mixes-e-organizador, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1), 48985411269 (Editor biblioteca+Deezer/iTunes), 48988123123 (gênero por artista), 48989505998 (correções do Editor), 48991113231 (Home mista), 48993380229 (mixes) e 48994011329 (organizador).
+- Último SHA observado: 8391cc3fed90c19b88c7a8aa93e3c5272cc32de1 (branch feat/mixes-e-organizador; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48995798122 — SUCCESS (branch feat/mixes-e-organizador, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1), 48985411269 (Editor biblioteca+Deezer/iTunes), 48988123123 (gênero por artista), 48989505998 (correções do Editor), 48991113231 (Home mista), 48993380229 (mixes), 48994011329 (organizador) e 48995798122 (permissão de escrita).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -136,6 +136,7 @@ Branch `feat/mixes-e-organizador` (empilhada sobre as correções do Editor), a 
   - *Busca online* (progresso/cancelar): para faixas com artista/álbum desconhecidos, ano 0 ou gênero genérico restante — Deezer/iTunes via `MetadataLookupService` + gênero MusicBrainz por artista distinto (curado primeiro, pausa de 1,1 s entre chamadas). Propõe **só campos vazios/genéricos**.
   - *Aplicar selecionados*: grava tags via Jaudiotagger (temp + commit + cópia de volta, mesmo fluxo do Editor), ignora/conta falhas de formato, reescaneia os arquivos alterados (`MediaScannerConnection`) e dispara refresh da biblioteca. Capas em lote ficam fora desta versão.
 - Validação CI: mixes no run 48993380229; organizador falhou na 1ª tentativa (run 48993845923, sintaxe de aspas aninhadas) e passou no run 48994011329 após correção (`2ddddde`). Aguarda teste no aparelho.
+- **Correção pós-teste no aparelho** (“não está aplicando as alterações”): faixas da biblioteca são URIs `content://media/...`; no Android 11+ escrever nelas exige o consentimento do sistema (`MediaStore.createWriteRequest`), sem o qual o `openOutputStream(uri, "wt")` falhava e nada era gravado (o caminho pelo seletor de arquivos funcionava porque a escolha já concede escrita). Editor e Organizador agora solicitam essa permissão antes de salvar/aplicar (uma caixa do sistema para o lote), e o refresh da biblioteca acontece no callback do `MediaScannerConnection` para não reler valores velhos do MediaStore. CI: run 48995798122 com sucesso; aguarda reteste.
 
 ## Próxima ação
 Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home, restauração da sessão de reprodução e recursos Premium-1 (playlists inteligentes, cor da capa, compartilhar/toque/excluir). Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
