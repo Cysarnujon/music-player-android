@@ -13,8 +13,14 @@ class LocalMusicRepository(private val dao: MusicTrackDao) {
     suspend fun cachedCount(): Int = dao.count()
 
     suspend fun synchronizeFromMediaStore(tracks: List<MusicTrack>) {
-        // Replace only after the MediaStore scan completed successfully.
-        // The transaction prevents a partially refreshed library from being visible.
-        dao.replaceAll(tracks.map(MusicTrackEntity::from))
+        // Apply only the difference against the cached index (new/changed rows
+        // upserted, removed ids deleted) inside one transaction, instead of
+        // rewriting the whole table after every change. Only called with a
+        // fully completed MediaStore scan, so a partial library is never visible.
+        val fresh = tracks.map(MusicTrackEntity::from)
+        val diff = planMusicLibraryDiff(dao.getAll(), fresh)
+        if (diff.deleteIds.isNotEmpty() || diff.upserts.isNotEmpty()) {
+            dao.applyDiff(diff.deleteIds, diff.upserts)
+        }
     }
 }

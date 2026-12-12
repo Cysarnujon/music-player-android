@@ -90,6 +90,12 @@ private val SurfaceDark = Color(0xFF171A22)
 private val Accent = Color(0xFFB6F36B)
 private val Muted = Color(0xFF9298A5)
 
+// Only this slice of the logical queue (around the current track) is loaded
+// into the player as MediaItems; the window slides near its edges. Sending
+// the whole library (up to ~12k items) on every play tap froze the UI.
+private const val QUEUE_WINDOW_RADIUS = 250
+private const val QUEUE_WINDOW_EDGE = 50
+
 // Keep decoded album covers in memory so fast scrolling does not repeatedly
 // reopen audio files and decode the same artwork. Sized as 1/8 of the heap
 // (clamped to 8-64 MB): the previous fixed 8 MB held only ~30 covers, so
@@ -405,6 +411,21 @@ private fun NexusMusicApp() {
         }
     }
 
+    fun windowedMediaItems(centerIndex: Int): Pair<List<MediaItem>, Int> {
+        val bounds = queueWindowBounds(queueTracks.size, centerIndex, QUEUE_WINDOW_RADIUS)
+        if (bounds.isEmpty()) return emptyList<MediaItem>() to 0
+        val items = bounds.map { queueIndexInWindow ->
+            val track = queueTracks[queueIndexInWindow]
+            MediaItem.Builder()
+                .setUri(track.uri)
+                .setMediaId(track.id.toString())
+                .apply { if (track.folder.startsWith("Servidor")) setCustomCacheKey(track.id.toString()) }
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
+                .build()
+        }
+        return items to (centerIndex.coerceIn(bounds) - bounds.first)
+    }
+
     LaunchedEffect(player, queueTracks, currentTrack) {
         val activePlayer = player ?: return@LaunchedEffect
 
@@ -413,14 +434,8 @@ private fun NexusMusicApp() {
         if (activePlayer.mediaItemCount == 0 && queueTracks.isNotEmpty() && currentTrack != null) {
             val pendingIndex = queueTracks.indexOfFirst { it.id == currentTrack?.id }
             if (pendingIndex >= 0) {
-                val pendingItems = queueTracks.map { track ->
-                    MediaItem.Builder()
-                        .setUri(track.uri)
-                        .setMediaId(track.id.toString())
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
-                        .build()
-                }
-                activePlayer.setMediaItems(pendingItems, pendingIndex, playbackPosition.coerceAtLeast(0L))
+                val (pendingItems, pendingWindowIndex) = windowedMediaItems(pendingIndex)
+                activePlayer.setMediaItems(pendingItems, pendingWindowIndex, playbackPosition.coerceAtLeast(0L))
                 activePlayer.prepare()
                 activePlayer.play()
             }
@@ -467,15 +482,8 @@ private fun NexusMusicApp() {
         recordHistory(selectedTrack)
         playbackPosition = startPositionMs.coerceAtLeast(0L)
         player?.let { controller ->
-            val mediaItems = queueTracks.map { track ->
-                MediaItem.Builder()
-                    .setUri(track.uri)
-                    .setMediaId(track.id.toString())
-                    .apply { if (track.folder.startsWith("Servidor")) setCustomCacheKey(track.id.toString()) }
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
-                    .build()
-            }
-            controller.setMediaItems(mediaItems, index, playbackPosition)
+            val (windowItems, windowIndex) = windowedMediaItems(index)
+            controller.setMediaItems(windowItems, windowIndex, playbackPosition)
             controller.prepare()
             controller.play()
         }
@@ -485,8 +493,11 @@ private fun NexusMusicApp() {
         val controller = player ?: return
         if (controller.hasNextMediaItem()) {
             controller.seekToNextMediaItem()
+        } else if (queueIndex in 0 until queueTracks.lastIndex) {
+            // At the edge of the player's timeline window: slide it forward.
+            startQueueTrack(queueIndex + 1)
         } else if (repeatMode == "all" && queueTracks.isNotEmpty()) {
-            controller.seekTo(0, 0L)
+            if (queueTracks.size > QUEUE_WINDOW_RADIUS * 2 + 1) startQueueTrack(0) else controller.seekTo(0, 0L)
         }
     }
 
@@ -497,6 +508,9 @@ private fun NexusMusicApp() {
             playbackPosition = 0L
         } else if (controller?.hasPreviousMediaItem() == true) {
             controller.seekToPreviousMediaItem()
+        } else if (queueIndex > 0) {
+            // At the start edge of the player's timeline window: slide it back.
+            startQueueTrack(queueIndex - 1)
         } else {
             controller?.seekTo(0L)
             playbackPosition = 0L
@@ -601,6 +615,7 @@ private fun NexusMusicApp() {
                     val index = queueTracks.indexOfFirst { it.id.toString() == transitionedId }
                     if (index >= 0) {
                         val transitionedTrack = queueTracks[index]
+                        val previousQueueIndex = queueIndex
                         if (currentTrack?.id != transitionedTrack.id) {
                             recordHistory(transitionedTrack)
                         }
@@ -613,6 +628,23 @@ private fun NexusMusicApp() {
                             activePlayer.pause()
                             stopAfterCurrent = false
                             context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
+                        }
+                        // Slide the player's timeline window when playback gets near
+                        // its edge, so auto-advance/next/previous keep working across
+                        // the full queue without ever loading it all into the player.
+                        // Skipped when the index did not change (e.g. repeat-one).
+                        if (index != previousQueueIndex && queueTracks.size > QUEUE_WINDOW_RADIUS * 2 + 1) {
+                            val windowIndex = activePlayer.currentMediaItemIndex
+                            val nearEdge = windowIndex < QUEUE_WINDOW_EDGE ||
+                                windowIndex > activePlayer.mediaItemCount - 1 - QUEUE_WINDOW_EDGE
+                            if (nearEdge) {
+                                val (windowItems, newWindowIndex) = windowedMediaItems(index)
+                                val resumePosition = activePlayer.currentPosition.coerceAtLeast(0L)
+                                val wasPlayWhenReady = activePlayer.playWhenReady
+                                activePlayer.setMediaItems(windowItems, newWindowIndex, resumePosition)
+                                activePlayer.prepare()
+                                if (wasPlayWhenReady) activePlayer.play()
+                            }
                         }
                     }
                 }
@@ -927,6 +959,7 @@ private fun NexusMusicApp() {
                 "Início" -> HomeScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
+                    musicDao = musicDao,
                     playlists = playlists,
                     currentTrack = currentTrack,
                     onOpenCollection = { category, group -> requestedCollectionCategory = category; requestedCollectionGroup = group.takeIf { it.isNotBlank() }; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
@@ -1341,6 +1374,7 @@ private fun TrackArtwork(
 private fun HomeScreen(
     modifier: Modifier = Modifier,
     tracks: List<MusicTrack>,
+    musicDao: MusicTrackDao,
     playlists: Map<String, Set<Long>>,
     currentTrack: MusicTrack?,
     onOpenCollection: (String, String) -> Unit,
@@ -1421,19 +1455,14 @@ private fun HomeScreen(
     var artistCount by remember { mutableIntStateOf(0) }
     var genreCount by remember { mutableIntStateOf(0) }
     var yearCount by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tracks) {
-        val counts = withContext(Dispatchers.Default) {
-            val albums = HashSet<String>()
-            val artists = HashSet<String>()
-            val genres = HashSet<String>()
-            val years = HashSet<Int>()
-            tracks.forEach { track ->
-                if (track.album.isNotBlank()) albums.add(track.album)
-                if (track.artist.isNotBlank()) artists.add(track.artist)
-                if (track.genre.isNotBlank()) genres.add(track.genre)
-                if (track.year > 0) years.add(track.year)
-            }
-            intArrayOf(albums.size, artists.size, genres.size, years.size)
+    LaunchedEffect(tracks, musicDao) {
+        val counts = withContext(Dispatchers.IO) {
+            intArrayOf(
+                musicDao.countDistinctAlbums(),
+                musicDao.countDistinctArtists(),
+                musicDao.countDistinctGenres(),
+                musicDao.countDistinctYears()
+            )
         }
         albumCount = counts[0]
         artistCount = counts[1]
@@ -1737,36 +1766,16 @@ private fun CollectionScreen(
 
     val groupNames = groupedTracks.keys.toList()
     val isUnifiedSearch = debouncedSearchQuery.isNotBlank()
-    // Group maps are built once per library snapshot on a background dispatcher.
-    // Previously this ran four groupBy passes over every track inside remember()
-    // (main thread) on each debounced keystroke.
-    var unifiedGroupMaps by remember { mutableStateOf<Map<String, Map<String, List<MusicTrack>>>>(emptyMap()) }
-    LaunchedEffect(tracks) {
-        unifiedGroupMaps = withContext(Dispatchers.Default) {
-            if (tracks.isEmpty()) emptyMap() else mapOf(
-                "Artistas" to tracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } },
-                "Álbuns" to tracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } },
-                "Gêneros" to tracks.groupBy { it.genre.ifBlank { "Gênero não informado" } },
-                "Ano" to tracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-            )
-        }
-    }
-    var unifiedSearchGroups by remember { mutableStateOf<List<Triple<String, String, List<MusicTrack>>>>(emptyList()) }
-    LaunchedEffect(debouncedSearchQuery, unifiedGroupMaps) {
+    // Search groups come from SQL GROUP BY counts on the Room index, instead of
+    // grouping the whole in-memory library on each debounced query.
+    var unifiedSearchGroups by remember { mutableStateOf<List<Triple<String, String, Int>>>(emptyList()) }
+    LaunchedEffect(debouncedSearchQuery, musicDao) {
         val query = debouncedSearchQuery.trim()
-        unifiedSearchGroups = if (query.isBlank()) emptyList() else withContext(Dispatchers.Default) {
-            val typeOrder = mapOf("Artistas" to 0, "Álbuns" to 1, "Gêneros" to 2, "Ano" to 3)
-            unifiedGroupMaps.entries
-                .flatMap { (type, groups) ->
-                    groups.entries
-                        .filter { it.key.contains(query, ignoreCase = true) }
-                        .map { entry -> Triple(type, entry.key, entry.value) }
-                }
-                .sortedWith(
-                    compareBy<Triple<String, String, List<MusicTrack>>> {
-                        typeOrder[it.first] ?: Int.MAX_VALUE
-                    }.thenBy { it.second.lowercase() }
-                )
+        unifiedSearchGroups = if (query.isBlank()) emptyList() else withContext(Dispatchers.IO) {
+            musicDao.searchArtistGroups(query).map { Triple("Artistas", it.name, it.trackCount) } +
+                musicDao.searchAlbumGroups(query).map { Triple("Álbuns", it.name, it.trackCount) } +
+                musicDao.searchGenreGroups(query).map { Triple("Gêneros", it.name, it.trackCount) } +
+                musicDao.searchYearGroups(query).map { Triple("Ano", it.name, it.trackCount) }
         }
     }
     // Search narrows group tiles; opening one shows every track in that group.
@@ -1945,7 +1954,7 @@ private fun CollectionScreen(
                                 key = { "unified_${it.first}_${it.second}" },
                                 contentType = { "search_group" }
                             ) { result ->
-                                val (type, name, matchingTracks) = result
+                                val (type, name, trackCount) = result
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
@@ -1976,7 +1985,7 @@ private fun CollectionScreen(
                                     Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
                                         Text(name, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            type + " · " + matchingTracks.size + " " + if (matchingTracks.size == 1) "música" else "músicas",
+                                            type + " · " + trackCount + " " + if (trackCount == 1) "música" else "músicas",
                                             color = Muted, fontSize = 11.sp
                                         )
                                     }

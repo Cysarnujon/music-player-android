@@ -68,6 +68,32 @@ data class MusicTrackEntity(
     }
 }
 
+data class MusicGroupCount(
+    val name: String,
+    val trackCount: Int
+)
+
+internal data class MusicLibraryDiff(
+    val deleteIds: List<Long>,
+    val upserts: List<MusicTrackEntity>
+)
+
+/**
+ * Difference between the cached index and a fresh MediaStore scan: ids only
+ * in [cached] must be deleted, rows in [fresh] that are new or changed must
+ * be upserted. Lets a small library change avoid rewriting the whole table.
+ */
+internal fun planMusicLibraryDiff(
+    cached: List<MusicTrackEntity>,
+    fresh: List<MusicTrackEntity>
+): MusicLibraryDiff {
+    val cachedById = cached.associateBy { it.id }
+    val freshIds = fresh.mapTo(HashSet()) { it.id }
+    val deleteIds = cachedById.keys.filter { it !in freshIds }
+    val upserts = fresh.filter { cachedById[it.id] != it }
+    return MusicLibraryDiff(deleteIds, upserts)
+}
+
 @Dao
 interface MusicTrackDao {
     @Query("SELECT * FROM music_tracks ORDER BY title COLLATE NOCASE ASC")
@@ -82,11 +108,44 @@ interface MusicTrackDao {
     @Query("SELECT COUNT(*) FROM music_tracks")
     suspend fun count(): Int
 
+    @Query("SELECT COUNT(DISTINCT album) FROM music_tracks WHERE TRIM(album) != ''")
+    suspend fun countDistinctAlbums(): Int
+
+    @Query("SELECT COUNT(DISTINCT artist) FROM music_tracks WHERE TRIM(artist) != ''")
+    suspend fun countDistinctArtists(): Int
+
+    @Query("SELECT COUNT(DISTINCT genre) FROM music_tracks WHERE TRIM(genre) != ''")
+    suspend fun countDistinctGenres(): Int
+
+    @Query("SELECT COUNT(DISTINCT year) FROM music_tracks WHERE year > 0")
+    suspend fun countDistinctYears(): Int
+
+    @Query("SELECT CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    suspend fun searchArtistGroups(query: String): List<MusicGroupCount>
+
+    @Query("SELECT CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    suspend fun searchAlbumGroups(query: String): List<MusicGroupCount>
+
+    @Query("SELECT CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    suspend fun searchGenreGroups(query: String): List<MusicGroupCount>
+
+    @Query("SELECT CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    suspend fun searchYearGroups(query: String): List<MusicGroupCount>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(tracks: List<MusicTrackEntity>)
 
     @Query("DELETE FROM music_tracks")
     suspend fun deleteAll()
+
+    @Query("DELETE FROM music_tracks WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Transaction
+    suspend fun applyDiff(deleteIds: List<Long>, upserts: List<MusicTrackEntity>) {
+        deleteIds.chunked(500).forEach { deleteByIds(it) }
+        upserts.chunked(500).forEach { insertAll(it) }
+    }
 
     @Transaction
     suspend fun replaceAll(tracks: List<MusicTrackEntity>) {
