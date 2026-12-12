@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: d36b351f52dbce96ae04db49c63cc2e0d35f8197 (branch feat/premium-musica-1; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48981581084 — SUCCESS (branch feat/premium-musica-1, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver) e 48981581084 (Premium-1).
+- Último SHA observado: 61477098df36dcb03be8a4d9cc96492b99b5438c (branch feat/editor-biblioteca-metadados; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48985411269 — SUCCESS (branch feat/editor-biblioteca-metadados, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1) e 48985411269 (Editor biblioteca+Deezer/iTunes).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -99,6 +99,16 @@ Branch `feat/premium-musica-1` (empilhada sobre o fix de crash), inspirada nos r
 - CI: **assinatura debug estável** via cache do GitHub Actions (`~/.android/debug.keystore` gerado uma vez e restaurado nas runs seguintes) — builds consecutivos passam a instalar como atualização por cima, sem desinstalar; `setup-java` atualizado para v5.
 - Validação CI: primeira tentativa (run 48981324480) falhou na compilação (retorno `void` do `setActualDefaultRingtoneUri` e API correta `MediaStore.createDeleteRequest(resolver, uris)`), corrigido em `d36b351`; run 48981581084 com sucesso.
 - Pendente: reteste no aparelho (inclui a confirmação do build com `listSaver`, run #198, que ficou sem resposta). Próximas frentes Premium não iniciadas: temas claro/escuro, visualizador/gestos no player, capas online/imagem de artista, Android Auto, Chromecast, FTS.
+
+## Editor — seletor interno e metadados Deezer/iTunes (aguarda aparelho)
+
+Branch `feat/editor-biblioteca-metadados` (empilhada sobre o Premium-1):
+
+- **Seletor interno pela biblioteca**: o editor agora abre com “Escolher da biblioteca” (busca + lista das faixas já escaneadas, paginada por take(100) com busca incremental no diálogo) em vez de forçar o gerenciador de arquivos do Android; o picker do sistema vira opção secundária (“Abrir arquivo do dispositivo”, também no menu de opções). A faixa escolhida entra pelo mesmo `loadUri` de antes.
+- **Fora o MP3-only**: removidos os `require(audio is MP3File)` de leitura e salvamento — o editor aceita MP3/FLAC/M4A/OGG via Jaudiotagger genérico (o temp já usava a extensão real desde o Premium-1). Sem isso, faixas FLAC/M4A escolhidas na biblioteca eram recusadas.
+- **Busca de metadados sem chave** (`MetadataLookupService`): Deezer (`/search` + detalhe do álbum para ano/gênero) e iTunes Search (`country=BR`, capa 600px), por título+artista atuais; capas baixadas como bitmap. Na UI, seção “Metadados online” com cards de sugestão (fonte, álbum, ano, duração, capa) — tocar numa sugestão preenche os campos para revisão antes de salvar, mesmo padrão do reconhecimento AcoustID existente.
+- **Decisões registradas a pedido do usuário** (2026-12-12): sem vídeo no escopo Premium; Spotify/YouTube Music **não** implementados — Spotify exigiria credenciais do usuário no editor (viável, mas Deezer/iTunes cobrem o caso sem chave) e YouTube Music não tem API oficial (só endpoints não-oficiais frágeis/contra os termos).
+- Validação CI: run 48985411269 com sucesso na primeira tentativa.
 
 ## Próxima ação
 Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home, restauração da sessão de reprodução e recursos Premium-1 (playlists inteligentes, cor da capa, compartilhar/toque/excluir). Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
