@@ -7,6 +7,7 @@ import android.graphics.Bitmap.CompressFormat
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
+import android.media.MediaScannerConnection
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -31,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
@@ -76,7 +78,8 @@ fun MetadataEditorScreen(
     initialUri: Uri? = null,
     onInitialUriConsumed: () -> Unit = {},
     libraryTracks: List<MusicTrack> = emptyList(),
-    initialTrack: MusicTrack? = null
+    initialTrack: MusicTrack? = null,
+    onLibraryModified: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -108,6 +111,7 @@ fun MetadataEditorScreen(
     var showLibraryPicker by remember { mutableStateOf(false) }
     var libraryQuery by rememberSaveable { mutableStateOf("") }
     var onlineSuggestions by remember { mutableStateOf<List<MetadataSuggestion>>(emptyList()) }
+    var showOrganizer by rememberSaveable { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -328,6 +332,16 @@ fun MetadataEditorScreen(
         }
     }
 
+    if (showOrganizer) {
+        MetadataOrganizerScreen(
+            modifier = modifier,
+            tracks = libraryTracks,
+            onBack = { showOrganizer = false },
+            onApplied = onLibraryModified
+        )
+        return
+    }
+
     Column(
         modifier.fillMaxSize().background(Color(0xFF0B0D12))
             .verticalScroll(rememberScrollState())
@@ -384,6 +398,9 @@ fun MetadataEditorScreen(
             }
             TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Abrir arquivo do dispositivo")
+            }
+            TextButton(onClick = { showOrganizer = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Organizar biblioteca inteira")
             }
             Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
         }
@@ -556,6 +573,323 @@ fun MetadataEditorScreen(
             },
             confirmButton = { TextButton(onClick = { showLibraryPicker = false }) { Text("Fechar") } }
         )
+    }
+}
+
+private data class MetadataCorrection(
+    val id: String,
+    val trackId: Long,
+    val trackTitle: String,
+    val trackArtist: String,
+    val field: String,
+    val current: String,
+    val proposed: String,
+    val group: String
+)
+
+private fun correctionFieldLabel(field: String): String = when (field) {
+    "title" -> "Título"
+    "artist" -> "Artista"
+    "album" -> "Álbum"
+    "genre" -> "Gênero"
+    "year" -> "Ano"
+    else -> field
+}
+
+private fun cleanTrackTitle(raw: String): String {
+    var cleaned = raw.replace('_', ' ')
+    cleaned = cleaned.replace(Regex("(?i)\\s*[\\(\\[][^\\])]*(official|oficial|clipe|video|vídeo|audio|áudio|lyrics|legendado|legendas?)[^\\])]*[\\)\\]]\\s*$"), "")
+    cleaned = cleaned.replace(Regex("^\\s*\\d{1,3}\\s*[-_.]\\s*"), "")
+    cleaned = cleaned.replace(Regex("\\s+"), " ").trim()
+    return cleaned
+}
+
+@Composable
+private fun MetadataOrganizerScreen(
+    modifier: Modifier = Modifier,
+    tracks: List<MusicTrack>,
+    onBack: () -> Unit,
+    onApplied: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var suggestions by remember { mutableStateOf<List<MetadataCorrection>>(emptyList()) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var analyzing by remember { mutableStateOf(false) }
+    var applying by remember { mutableStateOf(false) }
+    var cancelRequested by remember { mutableStateOf(false) }
+    var progressText by remember { mutableStateOf("") }
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+
+    fun addCorrection(
+        list: MutableList<MetadataCorrection>,
+        track: MusicTrack,
+        field: String,
+        current: String,
+        proposed: String,
+        group: String
+    ) {
+        val proposedTrimmed = proposed.trim()
+        if (proposedTrimmed.isEmpty() || proposedTrimmed == current.trim()) return
+        list += MetadataCorrection(
+            id = "${track.id}:$field",
+            trackId = track.id,
+            trackTitle = track.title,
+            trackArtist = track.artist,
+            field = field,
+            current = current,
+            proposed = proposedTrimmed,
+            group = group
+        )
+    }
+
+    fun analyzeLocal() {
+        analyzing = true
+        cancelRequested = false
+        progressText = "Analisando ${tracks.size} faixas…"
+        scope.launch {
+            val found = withContext(Dispatchers.Default) {
+                val corrections = mutableListOf<MetadataCorrection>()
+                // Genre recognized by artist (curated map here; MusicBrainz runs
+                // in the online phase for the remaining generic genres).
+                tracks.forEach { track ->
+                    if (MetadataLookupService.isGenericGenre(track.genre)) {
+                        MetadataLookupService.curatedArtistGenres[MetadataLookupService.normalizeName(track.artist)]
+                            ?.let { addCorrection(corrections, track, "genre", track.genre, it, "Gênero por artista") }
+                    }
+                }
+                // Artist name variants -> most frequent form wins.
+                tracks.groupBy { MetadataLookupService.normalizeName(it.artist) }.values.forEach { group ->
+                    val forms = group.groupingBy { it.artist }.eachCount()
+                    if (forms.size > 1) {
+                        val canonical = forms.maxByOrNull { it.value }?.key ?: return@forEach
+                        group.filter { it.artist != canonical }.forEach { track ->
+                            addCorrection(corrections, track, "artist", track.artist, canonical, "Padronizar artista")
+                        }
+                    }
+                }
+                // Album name variants within the same artist.
+                tracks.groupBy { MetadataLookupService.normalizeName(it.artist) to MetadataLookupService.normalizeName(it.album) }.values.forEach { group ->
+                    val forms = group.groupingBy { it.album }.eachCount()
+                    if (forms.size > 1) {
+                        val canonical = forms.maxByOrNull { it.value }?.key ?: return@forEach
+                        group.filter { it.album != canonical }.forEach { track ->
+                            addCorrection(corrections, track, "album", track.album, canonical, "Padronizar álbum")
+                        }
+                    }
+                }
+                // Dirty titles from downloads (numeric prefixes, official-video
+                // suffixes, underscores).
+                tracks.forEach { track ->
+                    val cleaned = cleanTrackTitle(track.title)
+                    if (cleaned != track.title) {
+                        addCorrection(corrections, track, "title", track.title, cleaned, "Limpar título")
+                    }
+                }
+                corrections
+            }
+            suggestions = found
+            selectedIds = found.map { it.id }.toSet()
+            analyzing = false
+            progressText = if (found.isEmpty()) "Nenhuma correção local encontrada. Tente a busca online para campos vazios."
+            else "${found.size} correções locais encontradas. Revise abaixo antes de aplicar."
+        }
+    }
+
+    fun fetchOnline() {
+        val targets = tracks.filter { track ->
+            track.artist.isBlank() || track.artist == "Artista desconhecido" ||
+                track.album.isBlank() || track.album == "Álbum desconhecido" ||
+                track.year == 0 || MetadataLookupService.isGenericGenre(track.genre)
+        }
+        if (targets.isEmpty()) {
+            progressText = "Nenhuma faixa com campos vazios ou gênero genérico."
+            return
+        }
+        analyzing = true
+        cancelRequested = false
+        progressText = "Buscando dados online…"
+        scope.launch {
+            val existingIds = suggestions.mapTo(HashSet()) { it.id }
+            val additions = mutableListOf<MetadataCorrection>()
+            val genreByArtist = mutableMapOf<String, String?>()
+            var musicBrainzCalls = 0
+            suspend fun resolveGenre(artistName: String): String? {
+                val key = MetadataLookupService.normalizeName(artistName)
+                if (genreByArtist.containsKey(key)) return genreByArtist[key]
+                val genre = MetadataLookupService.curatedArtistGenres[key] ?: run {
+                    if (musicBrainzCalls > 0) kotlinx.coroutines.delay(1100L)
+                    musicBrainzCalls++
+                    runCatching { MetadataLookupService.musicBrainzArtistGenre(artistName) }.getOrNull()
+                }
+                genreByArtist[key] = genre
+                return genre
+            }
+            fun propose(track: MusicTrack, field: String, current: String, proposed: String, applies: Boolean) {
+                if (!applies) return
+                val id = "${track.id}:$field"
+                if (id in existingIds) return
+                if (proposed.isBlank() || proposed == current) return
+                existingIds += id
+                additions += MetadataCorrection(id, track.id, track.title, track.artist, field, current, proposed, "Completar dados online")
+            }
+            targets.forEachIndexed { index, track ->
+                if (cancelRequested) return@forEachIndexed
+                progressText = "Buscando online ${index + 1}/${targets.size}: ${track.title}"
+                val suggestion = runCatching { MetadataLookupService.search(track.title, track.artist).firstOrNull() }.getOrNull()
+                if (suggestion != null) {
+                    propose(track, "artist", track.artist, suggestion.artist, track.artist.isBlank() || track.artist == "Artista desconhecido")
+                    propose(track, "album", track.album, suggestion.album, track.album.isBlank() || track.album == "Álbum desconhecido")
+                    propose(track, "year", track.year.toString(), suggestion.year, track.year == 0)
+                    if (MetadataLookupService.isGenericGenre(track.genre)) {
+                        resolveGenre(suggestion.artist)?.let { propose(track, "genre", track.genre, it, true) }
+                    }
+                } else if (MetadataLookupService.isGenericGenre(track.genre)) {
+                    resolveGenre(track.artist)?.let { propose(track, "genre", track.genre, it, true) }
+                }
+            }
+            suggestions = suggestions + additions
+            selectedIds = selectedIds + additions.map { it.id }
+            analyzing = false
+            progressText = if (cancelRequested) "Busca cancelada. ${additions.size} sugestões encontradas até aqui."
+            else "Busca online concluída: ${additions.size} sugestões novas."
+        }
+    }
+
+    fun queryDataPath(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
+            if (cursor.moveToNext()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
+    fun applySelected() {
+        val selected = suggestions.filter { it.id in selectedIds }
+        if (selected.isEmpty()) return
+        applying = true
+        cancelRequested = false
+        progressText = "Aplicando correções…"
+        scope.launch {
+            val byTrack = selected.groupBy { it.trackId }
+            var done = 0
+            var failures = 0
+            val appliedCorrectionIds = mutableSetOf<String>()
+            val appliedPaths = mutableListOf<String>()
+            for ((trackId, correctionsForTrack) in byTrack) {
+                if (cancelRequested) break
+                val track = tracksById[trackId]
+                if (track == null) {
+                    done++
+                    continue
+                }
+                progressText = "Aplicando $done/${byTrack.size}: ${track.title}"
+                val success = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val temp = copyToCache(context, track.uri)
+                        try {
+                            val audio = AudioFileIO.read(temp)
+                            val tag = audio.tagOrCreateAndSetDefault
+                            correctionsForTrack.forEach { correction ->
+                                when (correction.field) {
+                                    "title" -> writeField(tag, FieldKey.TITLE, correction.proposed)
+                                    "artist" -> writeField(tag, FieldKey.ARTIST, correction.proposed)
+                                    "album" -> writeField(tag, FieldKey.ALBUM, correction.proposed)
+                                    "genre" -> writeField(tag, FieldKey.GENRE, correction.proposed)
+                                    "year" -> writeField(tag, FieldKey.YEAR, correction.proposed)
+                                }
+                            }
+                            audio.commit()
+                            val output = context.contentResolver.openOutputStream(track.uri, "wt")
+                                ?: error("O provedor do arquivo não permite gravação.")
+                            output.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
+                        } finally { temp.delete() }
+                    }.isSuccess
+                }
+                if (success) {
+                    appliedCorrectionIds += correctionsForTrack.map { it.id }
+                    queryDataPath(track.uri)?.let { appliedPaths += it }
+                } else {
+                    failures++
+                }
+                done++
+            }
+            applying = false
+            suggestions = suggestions.filter { it.id !in appliedCorrectionIds }
+            selectedIds = selectedIds - appliedCorrectionIds
+            progressText = "Concluído: ${appliedCorrectionIds.size} correções aplicadas" +
+                if (failures > 0) " • $failures faixas falharam (formato não suportado)." else "."
+            if (appliedPaths.isNotEmpty()) {
+                MediaScannerConnection.scanFile(context, appliedPaths.toTypedArray(), null, null)
+                onApplied()
+            }
+        }
+    }
+
+    Column(
+        modifier.fillMaxSize().background(Color(0xFF0B0D12))
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Voltar ao editor", tint = Color.White) }
+            Column(Modifier.weight(1f)) {
+                Text("Organizador de metadados", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text("Revise as correções antes de aplicar na biblioteca", color = Color(0xFF9298A5), fontSize = 12.sp)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = ::analyzeLocal, enabled = !analyzing && !applying && tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                Text("Analisar biblioteca")
+            }
+            Button(onClick = ::fetchOnline, enabled = !analyzing && !applying && tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                Text("Buscar online")
+            }
+        }
+        if (analyzing || applying) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(modifier = Modifier.height(22.dp), color = Color(0xFFB6F36B))
+                Text(progressText, color = Color(0xFF9298A5), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { cancelRequested = true }) { Text("Cancelar") }
+            }
+        } else if (progressText.isNotBlank()) {
+            Text(progressText, color = Color(0xFF9298A5), fontSize = 12.sp)
+        }
+        val grouped = remember(suggestions) { suggestions.groupBy { it.group } }
+        if (grouped.isEmpty()) {
+            Text(
+                if (tracks.isEmpty()) "Sua biblioteca ainda está carregando…"
+                else "Toque em “Analisar biblioteca” para encontrar correções (gêneros genéricos, nomes inconsistentes, títulos sujos). Depois, “Buscar online” completa campos vazios.",
+                color = Color(0xFF9298A5), fontSize = 13.sp
+            )
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                grouped.forEach { (group, correctionsInGroup) ->
+                    item(key = "header_$group") {
+                        Text("$group (${correctionsInGroup.size})", color = Color(0xFFB6F36B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    items(correctionsInGroup, key = { it.id }) { correction ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF171A22))
+                                .clickable {
+                                    selectedIds = if (correction.id in selectedIds) selectedIds - correction.id else selectedIds + correction.id
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = correction.id in selectedIds, onCheckedChange = { checked ->
+                                selectedIds = if (checked) selectedIds + correction.id else selectedIds - correction.id
+                            })
+                            Column(Modifier.weight(1f)) {
+                                Text("${correction.trackTitle} — ${correction.trackArtist}", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${correctionFieldLabel(correction.field)}: \"${correction.current.ifBlank { "(vazio)" }\" → \"${correction.proposed}\"", color = Color(0xFF9298A5), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            Button(onClick = ::applySelected, enabled = !analyzing && !applying && selectedIds.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Text("Aplicar selecionados (${selectedIds.size})")
+            }
+        }
     }
 }
 

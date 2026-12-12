@@ -58,7 +58,7 @@ object MetadataLookupService {
             }
         }
 
-    private fun normalizeName(value: String): String =
+    internal fun normalizeName(value: String): String =
         Normalizer.normalize(value.lowercase().trim(), Normalizer.Form.NFD)
             .replace(Regex("\\p{Mn}+"), "")
             .replace(Regex("\\s+"), " ")
@@ -70,7 +70,7 @@ object MetadataLookupService {
         "internacional", "musica internacional"
     )
 
-    private fun isGenericGenre(genre: String): Boolean {
+    internal fun isGenericGenre(genre: String): Boolean {
         if (genre.isBlank()) return true
         val normalized = normalizeName(genre)
         return normalized in genericGenreTags ||
@@ -78,7 +78,7 @@ object MetadataLookupService {
             normalized.contains("latina") || normalized == "latin"
     }
 
-    private val curatedArtistGenres = mapOf(
+    internal val curatedArtistGenres = mapOf(
         "gusttavo lima" to "Sertanejo",
         "henrique e juliano" to "Sertanejo",
         "marilia mendonca" to "Sertanejo",
@@ -155,7 +155,7 @@ object MetadataLookupService {
         "romantic" to "Romântico"
     )
 
-    private fun musicBrainzArtistGenre(artist: String): String? {
+    internal fun musicBrainzArtistGenre(artist: String): String? {
         val query = URLEncoder.encode("artist:\"$artist\"", "UTF-8")
         val json = JSONObject(getText("https://musicbrainz.org/ws/2/artist/?query=$query&fmt=json&limit=1"))
         val artists = json.optJSONArray("artists") ?: return null

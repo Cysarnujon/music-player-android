@@ -1090,7 +1090,8 @@ private fun NexusMusicApp() {
                     initialUri = trackToEdit?.uri,
                     onInitialUriConsumed = { trackToEdit = null },
                     libraryTracks = tracks,
-                    initialTrack = trackToEdit
+                    initialTrack = trackToEdit,
+                    onLibraryModified = { coroutineScope.launch { refreshLibrary() } }
                 )
                 }
             }
