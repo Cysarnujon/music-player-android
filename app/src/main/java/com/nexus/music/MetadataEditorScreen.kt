@@ -344,7 +344,6 @@ fun MetadataEditorScreen(
     fun closeFile() {
         selectedUri = null
         selectedTrack = null
-        recognition = null
         fileName = ""
         title = ""; artist = ""; album = ""; genre = ""; year = ""
         albumArtist = ""; composer = ""; track = ""; trackTotal = ""
