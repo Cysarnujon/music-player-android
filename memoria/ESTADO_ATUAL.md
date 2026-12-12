@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 818d1f188d063ec2146367b8a6af8bf24517a889 (branch fix/navegacao-busca; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48971614045 — SUCCESS (branch fix/navegacao-busca, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design) e 48971614045 (navegação/busca).
+- Último SHA observado: d047601c1dc17cf8a0fe14afd7d56e83700077d5 (branch fix/restaurar-sessao; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48972481349 — SUCCESS (branch fix/restaurar-sessao, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca) e 48972481349 (restauração de sessão).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -79,5 +79,14 @@ Branch `fix/navegacao-busca` (empilhada sobre o design), somente `MainActivity.k
 - Validação CI: run 48971614045 com sucesso.
 - Fora do escopo aprovado: restaurar faixa/mini-player após a morte do processo com o serviço tocando (item 6 da auditoria de navegação) — permanece para rodada futura.
 
+## Restauração de sessão após recriação da UI (aguarda aparelho)
+
+Branch `fix/restaurar-sessao` (empilhada sobre o fix de navegação), somente `MainActivity.kt`:
+
+- Se a activity é destruída mas o processo/serviço de mídia segue vivo (ex.: pressão de memória, "não manter atividades"), a timeline do `MediaController` reconectado permanece intacta, mas `currentTrack`/`queueTracks` (memória comum) eram perdidos — o app reabria sem mini-player mesmo tocando.
+- Correção: com biblioteca carregada, timeline não vazia e nenhuma faixa selecionada nesta UI, reconstrói faixa atual, fila, índice, posição e tocando a partir dos `mediaId`s da timeline. Se o usuário já escolheu uma faixa, nada é sobrescrito.
+- Limites honestos: a fila recuperada é a janela da timeline (±250 faixas da Fase 2), usada também como ordem original de fallback; se o processo inteiro morre, o serviço morre junto e não há o que recuperar.
+- Validação CI: run 48972481349 com sucesso.
+
 ## Próxima ação
-Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas e repetição dos cards da Home. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
+Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home e restauração da sessão de reprodução. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
