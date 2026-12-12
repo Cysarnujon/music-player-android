@@ -534,8 +534,8 @@ private fun copyToCache(context: Context, uri: Uri): File {
     val input = context.contentResolver.openInputStream(uri)?.buffered()
         ?: error("Não foi possível abrir o arquivo selecionado.")
     input.use { buffered ->
-        val header = ByteArray(16)
-        buffered.mark(16)
+        val header = ByteArray(128)
+        buffered.mark(128)
         var read = 0
         while (read < header.size) {
             val count = buffered.read(header, read, header.size - read)
@@ -556,6 +556,25 @@ private fun copyToCache(context: Context, uri: Uri): File {
             }
         val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
         temp.outputStream().use { output -> buffered.copyTo(output) }
+        // Some files lie about their container (Opus audio saved as .mp3,
+        // AAC frames in an .mp3 name...). If the tag library cannot parse
+        // the sniffed extension, retry reading under the other candidates
+        // and keep the first extension that actually parses.
+        val candidates = (listOf(extension) + listOf("mp3", "ogg", "opus", "flac", "m4a", "wav")).distinct()
+        for (candidate in candidates) {
+            val candidateFile = if (candidate == extension) {
+                temp
+            } else {
+                File(temp.parentFile, temp.nameWithoutExtension + "." + candidate)
+            }
+            if (candidateFile != temp) temp.copyTo(candidateFile, overwrite = true)
+            val readable = runCatching { AudioFileIO.read(candidateFile); true }.getOrDefault(false)
+            if (readable) {
+                if (candidateFile != temp) temp.delete()
+                return candidateFile
+            }
+            if (candidateFile != temp) candidateFile.delete()
+        }
         return temp
     }
 }
@@ -566,7 +585,7 @@ private fun sniffAudioExtension(header: ByteArray): String? {
     return when {
         ascii(0, 3) == "ID3" -> "mp3"
         header.size >= 2 && (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xE0) == 0xE0 -> "mp3"
-        ascii(0, 4) == "OggS" -> "ogg"
+        ascii(0, 4) == "OggS" -> if (String(header, Charsets.ISO_8859_1).contains("OpusHead")) "opus" else "ogg"
         ascii(0, 4) == "fLaC" -> "flac"
         ascii(4, 4) == "ftyp" -> "m4a"
         ascii(0, 4) == "RIFF" -> "wav"
