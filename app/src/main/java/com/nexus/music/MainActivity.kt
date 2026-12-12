@@ -483,41 +483,10 @@ private fun NexusMusicApp() {
         }
     }
 
-    // Recover the playing session when the UI was recreated but the playback
-    // service kept playing (activity destroyed under memory pressure while the
-    // process is kept for the media session): the reconnected controller still
-    // holds the timeline, while currentTrack/queueTracks (plain remember) were
-    // lost. Rebuild them from the timeline ids so mini/full player come back.
-    // Keyed on loaded-ness rather than the list itself (relaunching on every
-    // library assignment with a 12k-list key is wasteful), and fully guarded:
-    // recovery is best-effort and must never crash startup if the controller
-    // timeline cannot be read (observed crash on Android 16, run #194).
-    LaunchedEffect(player, tracks.isNotEmpty()) {
-        if (!tracks.isNotEmpty()) return@LaunchedEffect
-        val controller = player ?: return@LaunchedEffect
-        if (currentTrack != null) return@LaunchedEffect
-        runCatching {
-            val itemCount = controller.mediaItemCount
-            if (itemCount > 0) {
-                val currentMediaId = controller.currentMediaItem?.mediaId
-                if (currentMediaId != null) {
-                    val tracksById = tracks.associateBy { it.id }
-                    val recoveredQueue = (0 until itemCount)
-                        .mapNotNull { index -> controller.getMediaItemAt(index).mediaId.toLongOrNull()?.let { tracksById[it] } }
-                    val recoveredIndex = recoveredQueue.indexOfFirst { it.id.toString() == currentMediaId }
-                    if (recoveredIndex >= 0) {
-                        queueTracks = recoveredQueue
-                        // Best available original order after recreation (the played timeline window).
-                        originalQueueTracks = recoveredQueue
-                        queueIndex = recoveredIndex
-                        currentTrack = recoveredQueue[recoveredIndex]
-                        playbackPosition = controller.currentPosition.coerceAtLeast(0L)
-                        isPlaying = controller.isPlaying
-                    }
-                }
-            }
-        }
-    }
+    // NOTE: session recovery after UI recreation was removed here. Both the
+    // original effect (run #194) and the runCatching-guarded version (run
+    // #195) closed on launch on Android 16, while run #193 (without it) opens.
+    // Reintroduce only with a logcat stack trace in hand (see ESTADO_ATUAL.md).
 
     LaunchedEffect(player, showFullPlayer) {
         // The mini-player does not display a position. Avoid waking and
