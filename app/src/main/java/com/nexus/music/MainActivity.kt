@@ -47,8 +47,10 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -182,7 +184,16 @@ private fun NexusMusicApp() {
     var sideDestination by rememberSaveable { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val saveableStateHolder = rememberSaveableStateHolder()
-    val tabBackStack = rememberSaveable { mutableStateListOf("Início") }
+    // SnapshotMutableStateList has no auto saver in runtime-saveable 1.7.5:
+    // plain rememberSaveable on it threw IllegalArgumentException when the
+    // system saved instance state (permission dialog/background/rotation),
+    // closing the app on launch from run #193 onward. listSaver is required.
+    val tabBackStack = rememberSaveable(
+        saver = listSaver<SnapshotMutableStateList<String>, String>(
+            save = { it.toList() },
+            restore = { saved -> mutableStateListOf<String>().apply { addAll(saved) } }
+        )
+    ) { mutableStateListOf("Início") }
     var collectionRequest by remember { mutableStateOf<CollectionNavigationRequest?>(null) }
     var collectionRequestNonce by remember { mutableLongStateOf(0L) }
     LaunchedEffect(selectedTab) {
