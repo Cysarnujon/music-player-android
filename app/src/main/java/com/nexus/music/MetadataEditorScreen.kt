@@ -7,7 +7,11 @@ import android.graphics.Bitmap.CompressFormat
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
+import android.app.Activity
 import android.media.MediaScannerConnection
+import android.os.Build
+import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -111,6 +115,7 @@ fun MetadataEditorScreen(
     var showLibraryPicker by remember { mutableStateOf(false) }
     var libraryQuery by rememberSaveable { mutableStateOf("") }
     var onlineSuggestions by remember { mutableStateOf<List<MetadataSuggestion>>(emptyList()) }
+    var pendingSaveAfterWriteGrant by remember { mutableStateOf(false) }
     var showOrganizer by rememberSaveable { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -275,7 +280,7 @@ fun MetadataEditorScreen(
         }
     }
 
-    fun save() {
+    fun doSave() {
         val uri = selectedUri ?: return
         busy = true
         status = "Salvando alterações..."
@@ -324,11 +329,54 @@ fun MetadataEditorScreen(
             }
             if (result.isSuccess) {
                 status = "Metadados salvos no arquivo."
+                val savedPath = runCatching {
+                    context.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull()
+                if (savedPath != null) {
+                    MediaScannerConnection.scanFile(context, arrayOf(savedPath), null) { _, _ -> onLibraryModified() }
+                } else {
+                    onLibraryModified()
+                }
             } else {
                 status = "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
                 Toast.makeText(context, "Falha ao salvar neste formato.", Toast.LENGTH_LONG).show()
             }
             busy = false
+        }
+    }
+
+    val editorWriteRequestLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (pendingSaveAfterWriteGrant) {
+            pendingSaveAfterWriteGrant = false
+            if (result.resultCode == Activity.RESULT_OK) {
+                doSave()
+            } else {
+                status = "Permissão de escrita cancelada. Nada foi alterado."
+                Toast.makeText(context, "Permissão de escrita cancelada.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun save() {
+        val uri = selectedUri ?: return
+        // MediaStore URIs cannot be written with just read permission on
+        // Android 11+: the system asks the user to grant write access first.
+        // Files picked through the system picker already carry that grant.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri.toString().startsWith("content://media/")) {
+            val requested = runCatching {
+                val request = MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
+                pendingSaveAfterWriteGrant = true
+                editorWriteRequestLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                true
+            }.getOrDefault(false)
+            if (!requested) {
+                status = "Não foi possível solicitar permissão de escrita."
+                Toast.makeText(context, "Não foi possível solicitar permissão de escrita.", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            doSave()
         }
     }
 
@@ -618,6 +666,7 @@ private fun MetadataOrganizerScreen(
     var analyzing by remember { mutableStateOf(false) }
     var applying by remember { mutableStateOf(false) }
     var cancelRequested by remember { mutableStateOf(false) }
+    var pendingApplyAfterWriteGrant by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf("") }
     val tracksById = remember(tracks) { tracks.associateBy { it.id } }
 
@@ -762,7 +811,7 @@ private fun MetadataOrganizerScreen(
         }
     }.getOrNull()
 
-    fun applySelected() {
+    fun doApplySelected() {
         val selected = suggestions.filter { it.id in selectedIds }
         if (selected.isEmpty()) return
         applying = true
@@ -817,10 +866,46 @@ private fun MetadataOrganizerScreen(
             selectedIds = selectedIds - appliedCorrectionIds
             progressText = "Concluído: ${appliedCorrectionIds.size} correções aplicadas" +
                 if (failures > 0) " • $failures faixas falharam (formato não suportado)." else "."
-            if (appliedPaths.isNotEmpty()) {
-                MediaScannerConnection.scanFile(context, appliedPaths.toTypedArray(), null, null)
-                onApplied()
+            if (failures > 0) {
+                Toast.makeText(context, "$failures faixas falharam (formato ou permissão).", Toast.LENGTH_LONG).show()
             }
+            if (appliedPaths.isNotEmpty()) {
+                // Refresh only after the scanner indexes the new tags, otherwise
+                // the library rescan would read the stale MediaStore values.
+                MediaScannerConnection.scanFile(context, appliedPaths.toTypedArray(), null) { _, _ -> onApplied() }
+            }
+        }
+    }
+
+    val organizerWriteRequestLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (pendingApplyAfterWriteGrant) {
+            pendingApplyAfterWriteGrant = false
+            if (result.resultCode == Activity.RESULT_OK) {
+                doApplySelected()
+            } else {
+                progressText = "Permissão de escrita cancelada. Nada foi alterado."
+            }
+        }
+    }
+
+    fun applySelected() {
+        val selected = suggestions.filter { it.id in selectedIds }
+        if (selected.isEmpty()) return
+        val mediaUris = selected.mapNotNull { tracksById[it.trackId]?.uri }
+            .filter { it.toString().startsWith("content://media/") }
+            .distinct()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mediaUris.isNotEmpty()) {
+            val requested = runCatching {
+                val request = MediaStore.createWriteRequest(context.contentResolver, mediaUris)
+                pendingApplyAfterWriteGrant = true
+                organizerWriteRequestLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                true
+            }.getOrDefault(false)
+            if (!requested) {
+                progressText = "Não foi possível solicitar permissão de escrita."
+            }
+        } else {
+            doApplySelected()
         }
     }
 
