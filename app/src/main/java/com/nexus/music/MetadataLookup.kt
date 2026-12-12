@@ -88,6 +88,8 @@ object MetadataLookupService {
         "fernando e sorocaba" to "Sertanejo",
         "cristiano araujo" to "Sertanejo",
         "hugo e guilherme" to "Sertanejo",
+        "mari fernandez" to "Sertanejo",
+        "naiara azevedo" to "Sertanejo",
         "wesley safadao" to "Forró",
         "xand aviao" to "Forró",
         "avioes do forro" to "Forró",
