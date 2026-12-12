@@ -2,10 +2,10 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 90e0d7b31ab5e57ef7085753d48a29cc856ec687 (branch feat/fase1-performance; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48703933657 — SUCCESS (branch feat/fase1-performance, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram no run 48703933657.
-- Atualização: 2026-12-10
+- Último SHA observado: 72452e69832eb8c17b3e71bc14a0f80ed0eaa507 (branch feat/fase2-performance; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48967294455 — SUCCESS (branch feat/fase2-performance, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a) e 48967294455 (Fase 2b).
+- Atualização: 2026-12-12
 
 ## Objetivo
 Player Android moderno, leve e confiável, capaz de lidar com biblioteca local próxima de 12 mil músicas sem travamentos, lentidão de pesquisa ou rolagem.
@@ -42,7 +42,19 @@ Auditoria estática do caminho de biblioteca grande (~12 mil faixas) concluída 
 - Histórico: leitura/gravação do JSON fora da thread principal (`recordAndGet` em IO, serializado por `Mutex`), sem parse + reescrita a cada troca de faixa na UI.
 - Capas: miniaturas de lista decodificadas a 128px (player mantém 256px; a chave de cache inclui o tamanho) e cache LRU dimensionado a 1/8 da heap (8–64 MB) em vez de 8 MB fixos.
 
-Validação: GitHub Actions run 48703933657 na branch `feat/fase1-performance` (código no SHA 90e0d7b31ab5e57ef7085753d48a29cc856ec687) concluído com sucesso, com `testDebugUnitTest` e `assembleDebug` passando. Resta a validação no aparelho real (abertura, busca, rolagem, play/troca). Itens estruturais da Fase 2 (UI 100% em paging, fila em janela em vez da biblioteca inteira na MediaSession, sincronização incremental por diff e busca FTS) seguem na fila.
+Validação: GitHub Actions run 48703933657 na branch `feat/fase1-performance` (código no SHA 90e0d7b31ab5e57ef7085753d48a29cc856ec687) concluído com sucesso, com `testDebugUnitTest` e `assembleDebug` passando. Resta a validação no aparelho real (abertura, busca, rolagem, play/troca). A Fase 2 estrutural está descrita na seção seguinte.
+
+## Fase 2 de desempenho — 2a/2b validadas no CI (aguarda aparelho)
+
+Branch `feat/fase2-performance` (empilhada sobre a Fase 1; a branch contém os commits das duas fases — mesclar esta branch diretamente ou respeitar a ordem Fase 1 → Fase 2):
+
+- Fila em janela (2a): o player recebe no máximo 501 faixas (±250 ao redor da atual) em vez da biblioteca inteira como `MediaItem`s a cada toque; a janela desliza perto das bordas no listener de transição, e próxima/anterior nas bordas deslizam a janela antes de tocar. A fila lógica completa continua na tela de fila; o crossfade passa a copiar apenas a janela. Limites em `queueWindowBounds` (PlaybackQueue.kt), com testes.
+- Sincronização incremental (2a): `LocalMusicRepository` aplica o diff de `planMusicLibraryDiff` (deleta ids removidos, upsert apenas novos/alterados, em transação) em vez de reescrever a tabela inteira; testes em `MusicLibraryDiffTest`.
+- SQL na Home e na busca (2a): contagens distintas via `COUNT(DISTINCT ...)` e grupos da busca unificada via `GROUP BY` no Room.
+- Grupos paginados (2b): listas de Álbuns/Artistas/Gêneros/Ano/Pastas e faixas dentro de um grupo vêm de `PagingSource`s SQL (anos em ordem numérica decrescente, como antes); tocar a partir do detalhe de um grupo usa a lista completa do grupo, resolvida uma vez por toque (`tracksOfGroup`). O detalhe por artista passou a casamento exato, consistente com a consulta SQL (antes era `contains`).
+- Validação CI: runs 48966828981 (2a, código `1f45787`) e 48967294455 (2b, código `72452e69832eb8c17b3e71bc14a0f80ed0eaa507`) com sucesso.
+
+Pendente de propósito — busca FTS: exige bump de versão do Room com migração (tabela virtual + triggers + rebuild). Sem aparelho/emulador para validar a migração sobre um banco real de ~12 mil faixas, o risco de crash na atualização é alto; implementar somente com teste de migração em aparelho antes do merge. A busca atual (LIKE paginado no Room) permanece.
 
 ## Próxima ação
-Validar a Fase 1 no CI e no aparelho; depois auditar o estado real das funções pendentes (NM-002/NM-003), comparando código e testes atuais com a fila de requisitos.
+Validar no aparelho real: tocar no meio da biblioteca e avançar além da borda da janela da fila (incluir repetir tudo/um, próxima/anterior nas bordas e crossfade), grupos de todas as categorias, sincronização incremental (adicionar/remover arquivos com o app fechado) e playlists. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
