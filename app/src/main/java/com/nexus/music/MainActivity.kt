@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,10 +81,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.Executor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
 import org.json.JSONArray
 import org.json.JSONObject
 import com.nexus.music.data.LocalMusicRepository
@@ -1040,6 +1044,8 @@ private fun NexusMusicApp() {
                     musicDao = musicDao,
                     playlists = playlists,
                     currentTrack = currentTrack,
+                    historyEntries = historyEntries,
+                    favoriteIds = favoriteIds,
                     onOpenCollection = { category, group -> requestCollection(category, group.takeIf { it.isNotBlank() }); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
@@ -1594,6 +1600,8 @@ private fun HomeScreen(
     musicDao: MusicTrackDao,
     playlists: Map<String, Set<Long>>,
     currentTrack: MusicTrack?,
+    historyEntries: List<PlaybackHistoryEntry>,
+    favoriteIds: Set<Long>,
     onOpenCollection: (String, String) -> Unit,
     onOpenPlaylists: (String?) -> Unit,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
@@ -1685,7 +1693,59 @@ private fun HomeScreen(
         yearCount = counts[3]
     }
 
+    // Mixed home shelves (Spotify/YouTube-style), all derived locally from the
+    // library and playback history — no online sources involved.
+    val homeListState = rememberLazyListState()
+    val homeScope = rememberCoroutineScope()
+    var selectedChip by rememberSaveable { mutableStateOf("Tudo") }
+    val greeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 0..11 -> "Bom dia"
+            in 12..17 -> "Boa tarde"
+            else -> "Boa noite"
+        }
+    }
+    val formattedTrackCount = remember(tracks.size) {
+        NumberFormat.getInstance(Locale("pt", "BR")).format(tracks.size)
+    }
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    val smartMostPlayed = remember(historyEntries, tracksById) {
+        historyEntries.groupingBy { it.trackId }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .mapNotNull { tracksById[it.key] }.take(100)
+    }
+    val smartRecent = remember(historyEntries, tracksById) {
+        historyEntries.mapNotNull { tracksById[it.trackId] }.distinctBy { it.id }.take(100)
+    }
+    val smartLatest = remember(tracks) { tracks.sortedByDescending { it.dateAdded }.take(100) }
+    val listenAgain = remember(historyEntries, tracksById) {
+        historyEntries.mapNotNull { entry -> tracksById[entry.trackId]?.let { it to entry.playedAt } }
+            .distinctBy { it.first.id }.take(15)
+    }
+    val listenAgainTracks = remember(listenAgain) { listenAgain.map { it.first } }
+    val topArtists = remember(tracks, historyEntries, tracksById) {
+        val playedCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.artist }.eachCount()
+        val playedArtists = playedCounts.entries.filter { it.key != null }.sortedByDescending { it.value }.mapNotNull { it.key }
+        val byArtist = tracks.groupBy { it.artist }
+        val libraryArtists = byArtist.entries.sortedByDescending { it.value.size }.map { it.key }
+        (playedArtists + libraryArtists).distinct().take(10).mapNotNull { artistName ->
+            byArtist[artistName]?.firstOrNull()?.let { artistName to it }
+        }
+    }
+    val mixOfTheDay = remember(tracks) {
+        val calendar = Calendar.getInstance()
+        val seed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR)
+        tracks.shuffled(kotlin.random.Random(seed)).take(20)
+    }
+    val notHeardMix = remember(tracks, historyEntries) {
+        val heardIds = historyEntries.mapTo(HashSet()) { it.trackId }
+        val calendar = Calendar.getInstance()
+        val seed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR) + 777L
+        tracks.filter { it.id !in heardIds }.shuffled(kotlin.random.Random(seed)).take(20)
+    }
+
     LazyColumn(
+        state = homeListState,
         modifier = modifier.fillMaxSize().background(Background),
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
@@ -1707,14 +1767,14 @@ private fun HomeScreen(
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("NEXUS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                    Text("MUSIC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                }
-                Box(Modifier.size(44.dp).clip(CircleShape).background(Color.Transparent).border(1.dp, Hairline, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Headphones, null, tint = Accent)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("NEXUS MUSIC", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                Text(greeting, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (tracks.isEmpty()) "Sua biblioteca está carregando…"
+                    else "$formattedTrackCount músicas na sua biblioteca",
+                    color = Muted, fontSize = 12.sp
+                )
             }
         }
         item {
@@ -1828,6 +1888,139 @@ private fun HomeScreen(
             }
         }
         item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf("Tudo", "Recentes", "Mais tocadas", "Artistas", "Álbuns", "Últimas adições"), key = { it }) { chip ->
+                    val chipSelected = selectedChip == chip
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50.dp))
+                            .background(if (chipSelected) AccentTint else Color.Transparent)
+                            .border(1.dp, if (chipSelected) AccentBorder else Hairline, RoundedCornerShape(50.dp))
+                            .clickable {
+                                selectedChip = chip
+                                when (chip) {
+                                    "Recentes" -> onOpenPlaylists("smart:recent")
+                                    "Mais tocadas" -> onOpenPlaylists("smart:most")
+                                    "Últimas adições" -> onOpenPlaylists("smart:latest")
+                                    "Artistas" -> onOpenCollection("Artistas", "")
+                                    "Álbuns" -> onOpenCollection("Álbuns", "")
+                                    else -> homeScope.launch { homeListState.animateScrollToItem(0) }
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(chip, color = if (chipSelected) Accent else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Escolhas rápidas", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HomeQuickPick("Favoritas", "${favoriteIds.size} músicas", tracksById[favoriteIds.firstOrNull()], Icons.Rounded.Favorite, Modifier.weight(1f)) { onOpenPlaylists("♥ Favoritas") }
+                    HomeQuickPick("Mais tocadas", "${smartMostPlayed.size} músicas", smartMostPlayed.firstOrNull(), Icons.Rounded.TrendingUp, Modifier.weight(1f)) { onOpenPlaylists("smart:most") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HomeQuickPick("Tocadas recentemente", "${smartRecent.size} músicas", smartRecent.firstOrNull(), Icons.Rounded.History, Modifier.weight(1f)) { onOpenPlaylists("smart:recent") }
+                    HomeQuickPick("Últimas adições", "${smartLatest.size} músicas", smartLatest.firstOrNull(), Icons.Rounded.NewReleases, Modifier.weight(1f)) { onOpenPlaylists("smart:latest") }
+                }
+                HomeQuickPick("Mix do dia", "${mixOfTheDay.size} músicas • muda todo dia", mixOfTheDay.firstOrNull(), Icons.Rounded.AutoAwesome, Modifier.fillMaxWidth()) {
+                    mixOfTheDay.firstOrNull()?.let { onPlay(it, mixOfTheDay) }
+                }
+            }
+        }
+        if (listenAgain.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ouvir de novo", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onOpenPlaylists("smart:recent") }) { Text("Ver tudo", color = Accent, fontSize = 12.sp) }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(listenAgain, key = { it.first.id }) { (track, playedAt) ->
+                            Column(Modifier.width(132.dp).clickable { onPlay(track, listenAgainTracks) }) {
+                                TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.MusicNote, maxDimension = 256)
+                                Spacer(Modifier.height(8.dp))
+                                Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(relativePlayedLabel(playedAt), color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (topArtists.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Seus artistas", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(topArtists, key = { it.first }) { (artistName, representative) ->
+                            Column(
+                                Modifier.width(84.dp).clickable { onOpenCollection("Artistas", artistName) },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    Modifier.size(84.dp).clip(CircleShape).background(SurfaceDark)
+                                        .border(1.dp, Hairline, CircleShape)
+                                ) {
+                                    TrackArtwork(representative, Modifier.fillMaxSize(), Icons.Rounded.Person, maxDimension = 128)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(artistName, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (mixOfTheDay.isNotEmpty() || notHeardMix.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Feito para você", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (mixOfTheDay.isNotEmpty()) {
+                            HomeMixCard("Mix do dia", "Muda todo dia", mixOfTheDay.first(), Modifier.weight(1f)) { onPlay(mixOfTheDay.first(), mixOfTheDay) }
+                        }
+                        if (notHeardMix.isNotEmpty()) {
+                            HomeMixCard("Não ouvidas há tempo", "Fora do seu histórico", notHeardMix.first(), Modifier.weight(1f)) { onPlay(notHeardMix.first(), notHeardMix) }
+                        }
+                    }
+                }
+            }
+        }
+        if (playlists.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Suas playlists", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onOpenPlaylists(null) }) { Text("Ver tudo", color = Accent, fontSize = 12.sp) }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(playlists.entries.toList(), key = { it.key }) { (name, ids) ->
+                            val firstTrack = ids.firstOrNull()?.let { tracksById[it] }
+                            Column(Modifier.width(132.dp).clickable { onOpenPlaylists(name) }) {
+                                if (firstTrack != null) {
+                                    TrackArtwork(firstTrack, Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.QueueMusic, maxDimension = 256)
+                                } else {
+                                    Box(
+                                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(AccentTint)
+                                            .border(1.dp, Hairline, RoundedCornerShape(16.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.QueueMusic, null, tint = Accent)
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${ids.size} músicas", color = Muted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1880,6 +2073,77 @@ private fun QuickCard(
         Icon(icon, null, tint = Accent, modifier = Modifier.size(23.dp))
         Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         Text(detail, color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun HomeQuickPick(
+    label: String,
+    detail: String,
+    track: MusicTrack?,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Color.Transparent)
+            .border(1.dp, Hairline, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (track != null) {
+            TrackArtwork(track, Modifier.size(44.dp), icon, maxDimension = 128)
+        } else {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(AccentTint)
+                    .border(1.dp, Hairline, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = Accent, modifier = Modifier.size(20.dp))
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun HomeMixCard(
+    label: String,
+    detail: String,
+    track: MusicTrack,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color.Transparent)
+            .border(1.dp, Hairline, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick).padding(10.dp)
+    ) {
+        TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1.4f), Icons.Rounded.AutoAwesome, maxDimension = 256)
+        Spacer(Modifier.height(10.dp))
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(detail, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun relativePlayedLabel(playedAtMs: Long): String {
+    val diffMs = (System.currentTimeMillis() - playedAtMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    return when {
+        minutes < 1L -> "agora"
+        minutes < 60L -> "há $minutes min"
+        hours < 24L -> "há $hours h"
+        days < 30L -> if (days == 1L) "há 1 dia" else "há $days dias"
+        else -> {
+            val months = days / 30L
+            if (months == 1L) "há 1 mês" else "há $months meses"
+        }
     }
 }
 
