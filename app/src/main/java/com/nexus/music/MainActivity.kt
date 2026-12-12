@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.PopupProperties
@@ -127,6 +128,18 @@ data class MusicTrack(
     val albumId: Long = -1L,
 )
 
+/**
+ * One-shot navigation request from Home (cards/search results) to the
+ * collection screen. Carries a nonce so repeating the same request always
+ * reapplies, and is consumed (cleared) once applied so re-entering the tab
+ * never resurrects stale category/group/search state.
+ */
+private data class CollectionNavigationRequest(
+    val category: String,
+    val group: String?,
+    val nonce: Long
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -169,23 +182,44 @@ private fun NexusMusicApp() {
     var sideDestination by rememberSaveable { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val saveableStateHolder = rememberSaveableStateHolder()
-    val tabBackStack = remember { mutableStateListOf("Início") }
-    var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
-    var requestedCollectionGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    val tabBackStack = rememberSaveable { mutableStateListOf("Início") }
+    var collectionRequest by remember { mutableStateOf<CollectionNavigationRequest?>(null) }
+    var collectionRequestNonce by remember { mutableLongStateOf(0L) }
     LaunchedEffect(selectedTab) {
         if (selectedTab == "Online") {
             selectedTab = "Início"
             tabBackStack.clear()
             tabBackStack.add("Início")
         } else if (selectedTab in listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Coleção")) {
-            requestedCollectionCategory = if (selectedTab == "Coleção") "Músicas" else selectedTab
+            collectionRequestNonce += 1
+            collectionRequest = CollectionNavigationRequest(
+                category = if (selectedTab == "Coleção") "Músicas" else selectedTab,
+                group = null,
+                nonce = collectionRequestNonce
+            )
             selectedTab = "Biblioteca"
             tabBackStack.clear()
+            tabBackStack.add("Início")
             tabBackStack.add("Biblioteca")
         }
     }
-    fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
+    fun navigateToTab(tab: String) {
+        // Going home resets the stack: back from any tab lands on Início once,
+        // instead of replaying an ever-growing Início<->tab ping-pong history.
+        if (tab == "Início") {
+            tabBackStack.clear()
+            tabBackStack.add("Início")
+        } else if (tabBackStack.lastOrNull() != tab) {
+            tabBackStack.add(tab)
+        }
+        selectedTab = tab
+    }
     fun returnToPreviousTab() { if (tabBackStack.size > 1) { tabBackStack.removeAt(tabBackStack.lastIndex); selectedTab = tabBackStack.last() } }
+    fun requestCollection(category: String, group: String?) {
+        collectionRequestNonce += 1
+        collectionRequest = CollectionNavigationRequest(category, group, collectionRequestNonce)
+        navigateToTab("Biblioteca")
+    }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var libraryLoading by remember { mutableStateOf(true) }
     var libraryProgress by remember { mutableIntStateOf(0) }
@@ -819,6 +853,19 @@ private fun NexusMusicApp() {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                    label = { Text("Playlists") },
+                    selected = sideDestination == null && selectedTab == "Playlists",
+                    onClick = {
+                        sideDestination = null
+                        openedPlaylist = null
+                        navigateToTab("Playlists")
+                        coroutineScope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                     label = { Text("Editor") },
                     selected = sideDestination == null && selectedTab == "Editor",
@@ -863,13 +910,13 @@ private fun NexusMusicApp() {
                             isFavorite = track.id in favoriteIds,
                             onToggleFavorite = { toggleFavorite(track) },
                             onNext = ::playNext,
-                            onOpen = { showFullPlayer = true }
+                            onOpen = { sideDestination = null; showFullPlayer = true }
                         )
                     }
                     NavigationBar(containerColor = Background, contentColor = Muted) {
                         NavigationBarItem(
                             selected = selectedTab == "Início",
-                            onClick = { navigateToTab("Início") },
+                            onClick = { sideDestination = null; navigateToTab("Início") },
                             icon = { Icon(Icons.Rounded.Home, contentDescription = "Início") },
                             label = { Text("Início", fontSize = 10.sp) },
                             colors = NavigationBarItemDefaults.colors(
@@ -970,7 +1017,7 @@ private fun NexusMusicApp() {
                     musicDao = musicDao,
                     playlists = playlists,
                     currentTrack = currentTrack,
-                    onOpenCollection = { category, group -> requestedCollectionCategory = category; requestedCollectionGroup = group.takeIf { it.isNotBlank() }; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
+                    onOpenCollection = { category, group -> requestCollection(category, group.takeIf { it.isNotBlank() }); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null
@@ -986,8 +1033,8 @@ private fun NexusMusicApp() {
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    requestedCategory = requestedCollectionCategory,
-                    requestedGroup = requestedCollectionGroup,
+                    collectionRequest = collectionRequest,
+                    onCollectionRequestConsumed = { collectionRequest = null },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
@@ -1395,6 +1442,7 @@ private fun HomeScreen(
     loadingProgress: Int? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchDropdownOpen by remember { mutableStateOf(false) }
     val query = searchQuery.trim()
     // Built off the main thread: concatenating a lowercase search string for
     // every track (~12k) inside remember() janked the first composition.
@@ -1427,23 +1475,20 @@ private fun HomeScreen(
                     .map { (track, _) -> track }
                     .toList()
                 val lists = playlists.keys.filter { it.contains(query, ignoreCase = true) }
-                val artistMatches = music.filter { it.artist.contains(query, ignoreCase = true) }
-                val albumMatches = music.filter { it.album.contains(query, ignoreCase = true) }
-                val genreMatches = music.filter { it.genre.contains(query, ignoreCase = true) }
-                val yearMatches = music.filter { it.year > 0 && it.year.toString().contains(query) }
 
-                val seedTracks = listOf(artistMatches, albumMatches, genreMatches, yearMatches)
-                    .flatten().distinctBy { it.id }.ifEmpty { music }
-
-                // Home displays exactly one consolidated entry per metadata category.
-                // Opening an entry transfers the query to the category screen, where its
-                // related albums/artists/genres/years are expanded into their own list.
-                val groups = if (seedTracks.isEmpty()) emptyList() else listOf(
-                    Triple("Artistas", if (artistMatches.isNotEmpty()) query else "Artistas relacionados", seedTracks),
-                    Triple("Álbuns", "Álbuns relacionados", seedTracks),
-                    Triple("Gêneros", "Gêneros relacionados", seedTracks),
-                    Triple("Ano", "Anos relacionados", seedTracks)
-                )
+                // One concrete entry per matching artist/album/genre/year, so
+                // choosing a result opens that exact group's list in Biblioteca.
+                val groups = listOf(
+                    "Artistas" to music.groupBy { it.artist },
+                    "Álbuns" to music.groupBy { it.album },
+                    "Gêneros" to music.groupBy { it.genre },
+                    "Ano" to music.filter { it.year > 0 }.groupBy { it.year.toString() }
+                ).flatMap { (type, grouped) ->
+                    grouped.entries
+                        .filter { (name, _) -> name.contains(query, ignoreCase = true) }
+                        .sortedBy { it.key.lowercase() }
+                        .map { (name, tracksInGroup) -> Triple(type, name, tracksInGroup) }
+                }
                 music to (lists to groups)
             }
             matchingTracks = result.first
@@ -1518,14 +1563,14 @@ private fun HomeScreen(
             Box(Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    onValueChange = { searchQuery = it; searchDropdownOpen = true },
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) searchDropdownOpen = true },
                     singleLine = true,
                     placeholder = { Text("Buscar músicas, artistas, álbuns...", color = Muted) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                            IconButton(onClick = { searchQuery = ""; searchDropdownOpen = false }) {
                                 Icon(Icons.Rounded.Close, "Limpar busca", tint = Muted)
                             }
                         }
@@ -1538,8 +1583,8 @@ private fun HomeScreen(
                     )
                 )
                 DropdownMenu(
-                    expanded = query.length >= 2,
-                    onDismissRequest = {},
+                    expanded = searchDropdownOpen && query.length >= 2,
+                    onDismissRequest = { searchDropdownOpen = false },
                     modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
                     properties = PopupProperties(focusable = false)
                 ) {
@@ -1560,7 +1605,7 @@ private fun HomeScreen(
                             Row(
                                 Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark)
-                                    .clickable { onOpenCollection(type, "__RELATED_SEARCH__:$query") }
+                                    .clickable { searchQuery = ""; searchDropdownOpen = false; onOpenCollection(type, name) }
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1586,7 +1631,12 @@ private fun HomeScreen(
                         matchingTracks.take((visibleSearchResults - matchingGroups.size).coerceAtLeast(0)).forEach { track ->
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(SurfaceDark).clickable { onPlay(track, matchingTracks) }.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    .background(SurfaceDark).clickable {
+                                        searchQuery = ""
+                                        searchDropdownOpen = false
+                                        onPlay(track, matchingTracks)
+                                        onOpenCollection("Músicas", "__RELATED_SEARCH__:${track.title}")
+                                    }.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote, maxDimension = 128)
@@ -1600,7 +1650,7 @@ private fun HomeScreen(
                         matchingPlaylists.take((visibleSearchResults - matchingTracks.size - matchingGroups.size).coerceAtLeast(0)).forEach { name ->
                             Row(
                                 Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
+                                    .background(SurfaceDark).clickable { searchQuery = ""; searchDropdownOpen = false; onOpenPlaylists(name) }.padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(20.dp))
@@ -1688,8 +1738,8 @@ private fun CollectionScreen(
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
-    requestedCategory: String,
-    requestedGroup: String?,
+    collectionRequest: CollectionNavigationRequest?,
+    onCollectionRequestConsumed: () -> Unit,
     currentTrackId: Long?,
     isPlaying: Boolean
 ) {
@@ -1721,14 +1771,19 @@ private fun CollectionScreen(
         selectedTrackIds = if (track.id in selectedTrackIds) selectedTrackIds - track.id
         else selectedTrackIds + track.id
     }
-    LaunchedEffect(requestedCategory, requestedGroup) {
-        category = requestedCategory
-        val relatedQuery = requestedGroup
+    // One-shot navigation requests from Home (cards/search results). Applied
+    // once and consumed, so re-entering this tab never resurrects stale
+    // category/group/search, and tapping the same card always works.
+    LaunchedEffect(collectionRequest) {
+        val request = collectionRequest ?: return@LaunchedEffect
+        val relatedQuery = request.group
             ?.takeIf { it.startsWith("__RELATED_SEARCH__:") }
             ?.removePrefix("__RELATED_SEARCH__:")
-        selectedGroup = requestedGroup?.takeUnless { it.startsWith("__RELATED_SEARCH__:") }
-        if (relatedQuery != null) searchQuery = relatedQuery
-        if (requestedCategory == "Gêneros") onLoadGenres()
+        category = request.category
+        selectedGroup = request.group?.takeUnless { it.startsWith("__RELATED_SEARCH__:") }
+        searchQuery = relatedQuery ?: ""
+        if (request.category == "Gêneros") onLoadGenres()
+        onCollectionRequestConsumed()
     }
     val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano", "Pastas")
     // Group lists and the tracks inside a group come from SQL paging, like the
