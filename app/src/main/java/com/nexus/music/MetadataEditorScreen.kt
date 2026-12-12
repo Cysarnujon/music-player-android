@@ -23,21 +23,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,7 +64,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
-import org.jaudiotagger.audio.mp3.MP3File
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.images.StandardArtwork
@@ -68,7 +73,8 @@ import java.io.File
 fun MetadataEditorScreen(
     modifier: Modifier = Modifier,
     initialUri: Uri? = null,
-    onInitialUriConsumed: () -> Unit = {}
+    onInitialUriConsumed: () -> Unit = {},
+    libraryTracks: List<MusicTrack> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -90,13 +96,16 @@ fun MetadataEditorScreen(
     var cover by remember { mutableStateOf<Bitmap?>(null) }
     var coverChanged by rememberSaveable { mutableStateOf(false) }
     var busy by rememberSaveable { mutableStateOf(false) }
-    var status by rememberSaveable { mutableStateOf("Selecione um arquivo MP3 para começar.") }
+    var status by rememberSaveable { mutableStateOf("Escolha uma música da biblioteca para começar.") }
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
     val secrets = remember { AcoustIdSecretsStore(context) }
     var appKey by remember { mutableStateOf(secrets.read("client")) }
     var userKey by remember { mutableStateOf(secrets.read("user")) }
     var recognition by remember { mutableStateOf<MusicRecognitionSuggestion?>(null) }
     var chosenFields by remember { mutableStateOf(setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")) }
+    var showLibraryPicker by remember { mutableStateOf(false) }
+    var libraryQuery by rememberSaveable { mutableStateOf("") }
+    var onlineSuggestions by remember { mutableStateOf<List<MetadataSuggestion>>(emptyList()) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -145,9 +154,42 @@ fun MetadataEditorScreen(
         status = "Sugestões aplicadas. Revise e toque em Salvar metadados."
     }
 
+    fun searchOnlineMetadata() {
+        val searchTitle = title.trim()
+        val searchArtist = artist.trim()
+        if (searchTitle.isBlank() && searchArtist.isBlank()) {
+            status = "Informe título ou artista para buscar online."
+            return
+        }
+        busy = true
+        onlineSuggestions = emptyList()
+        status = "Buscando no Deezer e no iTunes..."
+        scope.launch {
+            runCatching { MetadataLookupService.search(searchTitle, searchArtist) }
+                .onSuccess { suggestions ->
+                    onlineSuggestions = suggestions
+                    status = if (suggestions.isEmpty()) "Nenhum metadado encontrado para esta faixa."
+                    else "${suggestions.size} sugestões encontradas. Confira e toque em uma para aplicar."
+                }
+                .onFailure { status = "Falha na busca online: ${it.message ?: "erro desconhecido"}" }
+            busy = false
+        }
+    }
+
+    fun applyOnlineSuggestion(suggestion: MetadataSuggestion) {
+        if (suggestion.title.isNotBlank()) title = suggestion.title
+        if (suggestion.artist.isNotBlank()) artist = suggestion.artist
+        if (suggestion.album.isNotBlank()) album = suggestion.album
+        if (suggestion.year.isNotBlank()) year = suggestion.year
+        if (suggestion.genre.isNotBlank()) genre = suggestion.genre
+        suggestion.cover?.let { cover = resizeCover(it); coverChanged = true }
+        status = "Sugestão do ${suggestion.source} aplicada. Revise e toque em Salvar metadados."
+    }
+
     fun loadUri(uri: Uri) {
             selectedUri = uri
             recognition = null
+            onlineSuggestions = emptyList()
             busy = true
             status = "Lendo arquivo..."
             scope.launch {
@@ -157,7 +199,6 @@ fun MetadataEditorScreen(
                         val temp = copyToCache(context, uri)
                         try {
                             val audio = AudioFileIO.read(temp)
-                            require(audio is MP3File) { "Selecione um arquivo MP3." }
                             val tag = audio.tagOrCreateAndSetDefault
                             TagValues(name, tag.getFirst(FieldKey.TITLE).orEmpty(),
                                 tag.getFirst(FieldKey.ARTIST).orEmpty(),
@@ -223,7 +264,6 @@ fun MetadataEditorScreen(
                     val temp = copyToCache(context, uri)
                     try {
                         val audio = AudioFileIO.read(temp)
-                        require(audio is MP3File) { "O arquivo não é um MP3 válido." }
                         val tag = audio.tagOrCreateAndSetDefault
                         writeField(tag, FieldKey.TITLE, title)
                         writeField(tag, FieldKey.ARTIST, artist)
@@ -276,7 +316,7 @@ fun MetadataEditorScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Editor de metadados", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("Primeira versão • MP3", color = Color(0xFF9298A5), fontSize = 12.sp)
+                Text("MP3, FLAC, M4A, OGG", color = Color(0xFF9298A5), fontSize = 12.sp)
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
@@ -284,8 +324,13 @@ fun MetadataEditorScreen(
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(
-                        text = { Text("Selecionar outro MP3") },
-                        onClick = { menuExpanded = false; if (!busy) picker.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*")) }
+                        text = { Text("Escolher da biblioteca") },
+                        onClick = { menuExpanded = false; if (!busy) showLibraryPicker = true },
+                        enabled = libraryTracks.isNotEmpty()
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Abrir arquivo do dispositivo") },
+                        onClick = { menuExpanded = false; if (!busy) picker.launch(arrayOf("audio/*")) }
                     )
                     DropdownMenuItem(
                         text = { Text("Fechar arquivo") },
@@ -312,9 +357,12 @@ fun MetadataEditorScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(fileName.ifBlank { "Nenhum arquivo selecionado" }, color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text("Escolha um MP3 pelo seletor do Android. O original só será alterado quando você tocar em Salvar.", color = Color(0xFF9298A5), fontSize = 12.sp)
-            Button(onClick = { picker.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Selecionar arquivo MP3")
+            Text("Escolha uma música da sua biblioteca ou abra um arquivo do dispositivo. O original só será alterado quando você tocar em Salvar.", color = Color(0xFF9298A5), fontSize = 12.sp)
+            Button(onClick = { showLibraryPicker = true }, enabled = !busy && libraryTracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Text("Escolher da biblioteca")
+            }
+            TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Abrir arquivo do dispositivo")
             }
         }
         if (selectedUri != null) {
@@ -373,6 +421,39 @@ fun MetadataEditorScreen(
                 Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text("Metadados online", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
+                Text("Busca título, artista, álbum, ano, gênero e capa no Deezer e no iTunes pelo título/artista atuais. Toque numa sugestão para aplicar nos campos abaixo.", color = Color(0xFF9298A5), fontSize = 12.sp)
+                Button(onClick = ::searchOnlineMetadata, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Buscar metadados (Deezer/iTunes)")
+                }
+                onlineSuggestions.forEach { suggestion ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0B0D12))
+                            .clickable { applyOnlineSuggestion(suggestion) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (suggestion.cover != null) {
+                            Image(suggestion.cover.asImageBitmap(), contentDescription = "Capa sugerida", contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+                        } else {
+                            Icon(Icons.Rounded.MusicNote, null, tint = Color(0xFF9298A5), modifier = Modifier.size(44.dp).padding(10.dp))
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text("${suggestion.title} — ${suggestion.artist}", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${suggestion.source} • ${suggestion.album} • ${suggestion.year}".trim('•', ' '), color = Color(0xFF9298A5), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (suggestion.durationSeconds > 0) {
+                            Text("%d:%02d".format(suggestion.durationSeconds / 60, suggestion.durationSeconds % 60), color = Color(0xFF9298A5), fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text("Capa do álbum", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
                 cover?.let { bitmap ->
                     Image(bitmap.asImageBitmap(), contentDescription = "Capa do álbum", contentScale = ContentScale.Crop,
@@ -413,7 +494,46 @@ fun MetadataEditorScreen(
             }
         } else Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
-        Text("Editor MP3: informações principais, créditos, numeração, letras, comentários e capa. Edição em lote e outros formatos serão adicionados em etapas seguintes.", color = Color(0xFF9298A5), fontSize = 11.sp)
+        Text("Editor de áudio: informações principais, créditos, numeração, letras, comentários e capa. Edição em lote será adicionada em etapa seguinte.", color = Color(0xFF9298A5), fontSize = 11.sp)
+    }
+
+    if (showLibraryPicker) {
+        AlertDialog(
+            onDismissRequest = { showLibraryPicker = false },
+            title = { Text("Escolher da biblioteca") },
+            text = {
+                Column(Modifier.fillMaxWidth().height(460.dp)) {
+                    OutlinedTextField(value = libraryQuery, onValueChange = { libraryQuery = it }, label = { Text("Buscar título, artista ou álbum") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    val pickerQuery = libraryQuery.trim().lowercase()
+                    val pickerTracks = remember(libraryTracks, pickerQuery) {
+                        if (pickerQuery.isBlank()) libraryTracks.take(100)
+                        else libraryTracks.filter { track -> "${track.title} ${track.artist} ${track.album}".lowercase().contains(pickerQuery) }.take(100)
+                    }
+                    if (pickerTracks.isEmpty()) {
+                        Text(if (libraryTracks.isEmpty()) "Sua biblioteca ainda está carregando…" else "Nenhuma música encontrada.", color = Color(0xFF9298A5), fontSize = 12.sp)
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                            items(pickerTracks, key = { it.id }) { track ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable { showLibraryPicker = false; loadUri(track.uri) }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = Color(0xFF9298A5))
+                                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                        Text(track.title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${track.artist} • ${track.album}", color = Color(0xFF9298A5), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLibraryPicker = false }) { Text("Fechar") } }
+        )
     }
 }
 

@@ -1082,7 +1082,8 @@ private fun NexusMusicApp() {
                 else -> MetadataEditorScreen(
                     modifier = Modifier.padding(padding),
                     initialUri = trackToEditUri,
-                    onInitialUriConsumed = { trackToEditUri = null }
+                    onInitialUriConsumed = { trackToEditUri = null },
+                    libraryTracks = tracks
                 )
                 }
             }
