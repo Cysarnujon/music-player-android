@@ -45,4 +45,21 @@ class PlaybackQueueTest {
         assertEquals(0, result.currentIndex)
         assertTrue(result.tracks.isNotEmpty())
     }
+
+    @Test
+    fun windowCentersOnCurrentIndex() {
+        assertEquals(8..12, queueWindowBounds(size = 100, centerIndex = 10, radius = 2))
+    }
+
+    @Test
+    fun windowClampsToListStartAndEnd() {
+        assertEquals(0..2, queueWindowBounds(size = 100, centerIndex = 0, radius = 2))
+        assertEquals(97..99, queueWindowBounds(size = 100, centerIndex = 99, radius = 2))
+    }
+
+    @Test
+    fun windowCoversWholeSmallQueueAndEmptyQueue() {
+        assertEquals(0..2, queueWindowBounds(size = 3, centerIndex = 1, radius = 250))
+        assertEquals(IntRange.EMPTY, queueWindowBounds(size = 0, centerIndex = 0, radius = 2))
+    }
 }

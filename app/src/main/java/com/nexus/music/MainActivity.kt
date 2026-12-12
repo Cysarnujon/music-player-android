@@ -2,6 +2,8 @@ package com.nexus.music
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.Intent
+import android.app.Activity
 import android.database.ContentObserver
 import android.content.ComponentName
 import android.content.pm.PackageManager
@@ -9,6 +11,7 @@ import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,14 +19,17 @@ import android.os.Bundle
 import android.widget.Toast
 import android.util.LruCache
 import android.provider.MediaStore
+import android.provider.Settings
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -38,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,14 +53,18 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.PopupProperties
@@ -70,10 +81,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.Executor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
 import org.json.JSONArray
 import org.json.JSONObject
 import com.nexus.music.data.LocalMusicRepository
@@ -90,9 +104,25 @@ private val SurfaceDark = Color(0xFF171A22)
 private val Accent = Color(0xFFB6F36B)
 private val Muted = Color(0xFF9298A5)
 
+// Minimalist thin-line tokens: hairline borders instead of filled cards, and
+// the accent used only as a subtle tint/border (solid accent fills removed).
+private val Hairline = Color(0x1FFFFFFF)
+private val AccentTint = Color(0x14B6F36B)
+private val AccentBorder = Color(0x4DB6F36B)
+
+// Only this slice of the logical queue (around the current track) is loaded
+// into the player as MediaItems; the window slides near its edges. Sending
+// the whole library (up to ~12k items) on every play tap froze the UI.
+private const val QUEUE_WINDOW_RADIUS = 250
+private const val QUEUE_WINDOW_EDGE = 50
+
 // Keep decoded album covers in memory so fast scrolling does not repeatedly
-// reopen audio files and decode the same artwork.
-private val artworkCache = object : LruCache<String, Bitmap>(8 * 1024) {
+// reopen audio files and decode the same artwork. Sized as 1/8 of the heap
+// (clamped to 8-64 MB): the previous fixed 8 MB held only ~30 covers, so
+// scrolling a large library constantly re-decoded artwork from disk.
+private val artworkCache = object : LruCache<String, Bitmap>(
+    (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceIn(8 * 1024, 64 * 1024)
+) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
 }
 
@@ -108,6 +138,19 @@ data class MusicTrack(
     val duration: Long,
     val uri: Uri,
     val albumId: Long = -1L,
+    val dateAdded: Long = 0L,
+)
+
+/**
+ * One-shot navigation request from Home (cards/search results) to the
+ * collection screen. Carries a nonce so repeating the same request always
+ * reapplies, and is consumed (cleared) once applied so re-entering the tab
+ * never resurrects stale category/group/search state.
+ */
+private data class CollectionNavigationRequest(
+    val category: String,
+    val group: String?,
+    val nonce: Long
 )
 
 class MainActivity : ComponentActivity() {
@@ -152,23 +195,53 @@ private fun NexusMusicApp() {
     var sideDestination by rememberSaveable { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val saveableStateHolder = rememberSaveableStateHolder()
-    val tabBackStack = remember { mutableStateListOf("Início") }
-    var requestedCollectionCategory by rememberSaveable { mutableStateOf("Músicas") }
-    var requestedCollectionGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    // SnapshotMutableStateList has no auto saver in runtime-saveable 1.7.5:
+    // plain rememberSaveable on it threw IllegalArgumentException when the
+    // system saved instance state (permission dialog/background/rotation),
+    // closing the app on launch from run #193 onward. listSaver is required.
+    val tabBackStack = rememberSaveable(
+        saver = listSaver<SnapshotStateList<String>, String>(
+            save = { it.toList() },
+            restore = { saved -> mutableStateListOf<String>().apply { addAll(saved) } }
+        )
+    ) { mutableStateListOf("Início") }
+    var collectionRequest by remember { mutableStateOf<CollectionNavigationRequest?>(null) }
+    var collectionRequestNonce by remember { mutableLongStateOf(0L) }
     LaunchedEffect(selectedTab) {
         if (selectedTab == "Online") {
             selectedTab = "Início"
             tabBackStack.clear()
             tabBackStack.add("Início")
         } else if (selectedTab in listOf("Músicas", "Álbuns", "Artistas", "Gêneros", "Ano", "Coleção")) {
-            requestedCollectionCategory = if (selectedTab == "Coleção") "Músicas" else selectedTab
+            collectionRequestNonce += 1
+            collectionRequest = CollectionNavigationRequest(
+                category = if (selectedTab == "Coleção") "Músicas" else selectedTab,
+                group = null,
+                nonce = collectionRequestNonce
+            )
             selectedTab = "Biblioteca"
             tabBackStack.clear()
+            tabBackStack.add("Início")
             tabBackStack.add("Biblioteca")
         }
     }
-    fun navigateToTab(tab: String) { if (tabBackStack.lastOrNull() != tab) tabBackStack.add(tab); selectedTab = tab }
+    fun navigateToTab(tab: String) {
+        // Going home resets the stack: back from any tab lands on Início once,
+        // instead of replaying an ever-growing Início<->tab ping-pong history.
+        if (tab == "Início") {
+            tabBackStack.clear()
+            tabBackStack.add("Início")
+        } else if (tabBackStack.lastOrNull() != tab) {
+            tabBackStack.add(tab)
+        }
+        selectedTab = tab
+    }
     fun returnToPreviousTab() { if (tabBackStack.size > 1) { tabBackStack.removeAt(tabBackStack.lastIndex); selectedTab = tabBackStack.last() } }
+    fun requestCollection(category: String, group: String?) {
+        collectionRequestNonce += 1
+        collectionRequest = CollectionNavigationRequest(category, group, collectionRequestNonce)
+        navigateToTab("Biblioteca")
+    }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var libraryLoading by remember { mutableStateOf(true) }
     var libraryProgress by remember { mutableIntStateOf(0) }
@@ -185,8 +258,11 @@ private fun NexusMusicApp() {
     var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
-    var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
-    var historyEntries by remember { mutableStateOf(PlaybackHistoryStore.entries(context)) }
+    var trackToEdit by remember { mutableStateOf<MusicTrack?>(null) }
+    var historyEntries by remember { mutableStateOf(emptyList<PlaybackHistoryEntry>()) }
+    LaunchedEffect(Unit) {
+        historyEntries = withContext(Dispatchers.IO) { PlaybackHistoryStore.entries(context) }
+    }
     var replayGainEnabled by rememberSaveable {
         mutableStateOf(context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getBoolean("replay_gain_enabled", false))
     }
@@ -212,7 +288,7 @@ private fun NexusMusicApp() {
     }
     var permissionDenied by remember { mutableStateOf(false) }
 
-    suspend fun refreshLibrary() {
+    suspend fun refreshLibrary(forceGenreRefresh: Boolean = false) {
         libraryLoading = true
         libraryProgress = 0
         try {
@@ -230,16 +306,33 @@ private fun NexusMusicApp() {
                     coroutineScope.launch { libraryProgress = (progress * 65 / 100).coerceIn(10, 65) }
                 }
             }
-            // Load genre metadata before committing the refreshed index.
             libraryProgress = 72
-            val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
+            // Reuse genres already persisted in the local index when every scanned
+            // track already has a known genre there. The MediaStore genre lookup
+            // queries genre members once per genre, so repeating it on every warm
+            // start was pure overhead. It still runs on a cold cache, when new or
+            // genre-less tracks appear, and when the user taps "Atualizar coleção".
+            val cachedGenreById = cachedTracks.associate { it.id to it.genre }
+            val needsGenreRefresh = forceGenreRefresh || scannedTracks.any { track ->
+                val cachedGenre = cachedGenreById[track.id]
+                cachedGenre.isNullOrBlank() || cachedGenre == "Gênero não informado"
+            }
+            val genreMap = if (needsGenreRefresh) {
+                withContext(Dispatchers.IO) { loadAudioGenres(context) }
+            } else {
+                cachedGenreById
+            }
             libraryProgress = 88
             val refreshedTracks = scannedTracks.map { track ->
                 track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
             }
             // Persist only a fully completed MediaStore scan; never replace the cache on failure.
-            withContext(Dispatchers.IO) {
-                runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
+            // Skip the delete-all/insert-all rewrite when the scan matches the cached
+            // index exactly, instead of rewriting the whole table on every launch.
+            if (refreshedTracks != cachedTracks) {
+                withContext(Dispatchers.IO) {
+                    runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
+                }
             }
             tracks = refreshedTracks
             genresLoaded = true
@@ -274,11 +367,14 @@ private fun NexusMusicApp() {
                     ?: error("Não foi possível ler o arquivo selecionado.")
                 NexusBackup.restore(context, raw)
             }.getOrDefault(false)
+            val restoredHistory = if (restored) {
+                withContext(Dispatchers.IO) { PlaybackHistoryStore.entries(context) }
+            } else emptyList()
             withContext(Dispatchers.Main) {
                 if (restored) {
                     favoriteIds = loadSavedIds(context, "favorites")
                     playlists = loadSavedPlaylists(context)
-                    historyEntries = PlaybackHistoryStore.entries(context)
+                    historyEntries = restoredHistory
                     playbackSpeed = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f)
                     Toast.makeText(context, "Backup restaurado.", Toast.LENGTH_LONG).show()
                 } else Toast.makeText(context, "Arquivo de backup inválido ou incompatível.", Toast.LENGTH_LONG).show()
@@ -293,7 +389,8 @@ private fun NexusMusicApp() {
         val playlistName = pendingM3uExportName
         if (uri != null && playlistName != null) coroutineScope.launch(Dispatchers.IO) {
             val ids = if (playlistName == "♥ Favoritas") favoriteIds else playlists[playlistName] ?: emptySet()
-            val orderedTracks = ids.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+            val tracksById = tracks.associateBy { it.id }
+            val orderedTracks = ids.mapNotNull { tracksById[it] }
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
                     it.write(M3uPlaylistIO.export(context, orderedTracks))
@@ -341,7 +438,7 @@ private fun NexusMusicApp() {
             permissionGranted = true
             coroutineScope.launch {
                 genresLoaded = false
-                refreshLibrary()
+                refreshLibrary(forceGenreRefresh = true)
             }
         } else {
             permissionLauncher.launch(audioPermission())
@@ -377,6 +474,21 @@ private fun NexusMusicApp() {
         }
     }
 
+    fun windowedMediaItems(centerIndex: Int): Pair<List<MediaItem>, Int> {
+        val bounds = queueWindowBounds(queueTracks.size, centerIndex, QUEUE_WINDOW_RADIUS)
+        if (bounds.isEmpty()) return emptyList<MediaItem>() to 0
+        val items = bounds.map { queueIndexInWindow ->
+            val track = queueTracks[queueIndexInWindow]
+            MediaItem.Builder()
+                .setUri(track.uri)
+                .setMediaId(track.id.toString())
+                .apply { if (track.folder.startsWith("Servidor")) setCustomCacheKey(track.id.toString()) }
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
+                .build()
+        }
+        return items to (centerIndex.coerceIn(bounds) - bounds.first)
+    }
+
     LaunchedEffect(player, queueTracks, currentTrack) {
         val activePlayer = player ?: return@LaunchedEffect
 
@@ -385,19 +497,18 @@ private fun NexusMusicApp() {
         if (activePlayer.mediaItemCount == 0 && queueTracks.isNotEmpty() && currentTrack != null) {
             val pendingIndex = queueTracks.indexOfFirst { it.id == currentTrack?.id }
             if (pendingIndex >= 0) {
-                val pendingItems = queueTracks.map { track ->
-                    MediaItem.Builder()
-                        .setUri(track.uri)
-                        .setMediaId(track.id.toString())
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
-                        .build()
-                }
-                activePlayer.setMediaItems(pendingItems, pendingIndex, playbackPosition.coerceAtLeast(0L))
+                val (pendingItems, pendingWindowIndex) = windowedMediaItems(pendingIndex)
+                activePlayer.setMediaItems(pendingItems, pendingWindowIndex, playbackPosition.coerceAtLeast(0L))
                 activePlayer.prepare()
                 activePlayer.play()
             }
         }
     }
+
+    // NOTE: session recovery after UI recreation was removed here. Both the
+    // original effect (run #194) and the runCatching-guarded version (run
+    // #195) closed on launch on Android 16, while run #193 (without it) opens.
+    // Reintroduce only with a logcat stack trace in hand (see ESTADO_ATUAL.md).
 
     LaunchedEffect(player, showFullPlayer) {
         // The mini-player does not display a position. Avoid waking and
@@ -425,24 +536,22 @@ private fun NexusMusicApp() {
         }
     }
 
+    fun recordHistory(track: MusicTrack) {
+        coroutineScope.launch {
+            historyEntries = PlaybackHistoryStore.recordAndGet(context, track)
+        }
+    }
+
     fun startQueueTrack(index: Int, startPositionMs: Long = 0L) {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
         queueIndex = index
         currentTrack = selectedTrack
         applyTrackGain(selectedTrack)
-        PlaybackHistoryStore.record(context, selectedTrack)
-        historyEntries = PlaybackHistoryStore.entries(context)
+        recordHistory(selectedTrack)
         playbackPosition = startPositionMs.coerceAtLeast(0L)
         player?.let { controller ->
-            val mediaItems = queueTracks.map { track ->
-                MediaItem.Builder()
-                    .setUri(track.uri)
-                    .setMediaId(track.id.toString())
-                    .apply { if (track.folder.startsWith("Servidor")) setCustomCacheKey(track.id.toString()) }
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
-                    .build()
-            }
-            controller.setMediaItems(mediaItems, index, playbackPosition)
+            val (windowItems, windowIndex) = windowedMediaItems(index)
+            controller.setMediaItems(windowItems, windowIndex, playbackPosition)
             controller.prepare()
             controller.play()
         }
@@ -452,8 +561,11 @@ private fun NexusMusicApp() {
         val controller = player ?: return
         if (controller.hasNextMediaItem()) {
             controller.seekToNextMediaItem()
+        } else if (queueIndex in 0 until queueTracks.lastIndex) {
+            // At the edge of the player's timeline window: slide it forward.
+            startQueueTrack(queueIndex + 1)
         } else if (repeatMode == "all" && queueTracks.isNotEmpty()) {
-            controller.seekTo(0, 0L)
+            if (queueTracks.size > QUEUE_WINDOW_RADIUS * 2 + 1) startQueueTrack(0) else controller.seekTo(0, 0L)
         }
     }
 
@@ -464,6 +576,9 @@ private fun NexusMusicApp() {
             playbackPosition = 0L
         } else if (controller?.hasPreviousMediaItem() == true) {
             controller.seekToPreviousMediaItem()
+        } else if (queueIndex > 0) {
+            // At the start edge of the player's timeline window: slide it back.
+            startQueueTrack(queueIndex - 1)
         } else {
             controller?.seekTo(0L)
             playbackPosition = 0L
@@ -568,9 +683,9 @@ private fun NexusMusicApp() {
                     val index = queueTracks.indexOfFirst { it.id.toString() == transitionedId }
                     if (index >= 0) {
                         val transitionedTrack = queueTracks[index]
+                        val previousQueueIndex = queueIndex
                         if (currentTrack?.id != transitionedTrack.id) {
-                            PlaybackHistoryStore.record(context, transitionedTrack)
-                            historyEntries = PlaybackHistoryStore.entries(context)
+                            recordHistory(transitionedTrack)
                         }
                         queueIndex = index
                         currentTrack = transitionedTrack
@@ -581,6 +696,23 @@ private fun NexusMusicApp() {
                             activePlayer.pause()
                             stopAfterCurrent = false
                             context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
+                        }
+                        // Slide the player's timeline window when playback gets near
+                        // its edge, so auto-advance/next/previous keep working across
+                        // the full queue without ever loading it all into the player.
+                        // Skipped when the index did not change (e.g. repeat-one).
+                        if (index != previousQueueIndex && queueTracks.size > QUEUE_WINDOW_RADIUS * 2 + 1) {
+                            val windowIndex = activePlayer.currentMediaItemIndex
+                            val nearEdge = windowIndex < QUEUE_WINDOW_EDGE ||
+                                windowIndex > activePlayer.mediaItemCount - 1 - QUEUE_WINDOW_EDGE
+                            if (nearEdge) {
+                                val (windowItems, newWindowIndex) = windowedMediaItems(index)
+                                val resumePosition = activePlayer.currentPosition.coerceAtLeast(0L)
+                                val wasPlayWhenReady = activePlayer.playWhenReady
+                                activePlayer.setMediaItems(windowItems, newWindowIndex, resumePosition)
+                                activePlayer.prepare()
+                                if (wasPlayWhenReady) activePlayer.play()
+                            }
                         }
                     }
                 }
@@ -666,7 +798,7 @@ private fun NexusMusicApp() {
         drawerState = drawerState,
         gesturesEnabled = !showFullPlayer,
         drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = SurfaceDark) {
+            ModalDrawerSheet(drawerContainerColor = Background) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp)) {
                     Text("NEXUS MUSIC", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Text("Acesso rápido", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -677,7 +809,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Fila",
                     onClick = { sideDestination = "Fila"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
@@ -685,7 +817,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Equalizador",
                     onClick = { sideDestination = "Equalizador"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
@@ -693,7 +825,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Espacial",
                     onClick = { sideDestination = "Espacial"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.BlurOn, contentDescription = null) },
@@ -701,7 +833,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Crossfade",
                     onClick = { sideDestination = "Crossfade"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.History, contentDescription = null) },
@@ -709,7 +841,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Histórico",
                     onClick = { sideDestination = "Histórico"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Backup, contentDescription = null) },
@@ -717,7 +849,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Backup",
                     onClick = { sideDestination = "Backup"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
@@ -725,7 +857,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Downloads",
                     onClick = { sideDestination = "Downloads"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
@@ -733,7 +865,7 @@ private fun NexusMusicApp() {
                     selected = sideDestination == "Servidores",
                     onClick = { sideDestination = "Servidores"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
@@ -745,7 +877,20 @@ private fun NexusMusicApp() {
                         coroutineScope.launch { drawerState.close() }
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                    label = { Text("Playlists") },
+                    selected = sideDestination == null && selectedTab == "Playlists",
+                    onClick = {
+                        sideDestination = null
+                        openedPlaylist = null
+                        navigateToTab("Playlists")
+                        coroutineScope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
@@ -757,7 +902,7 @@ private fun NexusMusicApp() {
                         coroutineScope.launch { drawerState.close() }
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF293322), selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
+                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
             }
         }
@@ -780,6 +925,7 @@ private fun NexusMusicApp() {
             },
             bottomBar = {
                 if (!showFullPlayer) Column {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
                     currentTrack?.let { track ->
                         MiniPlayer(
                             track = track,
@@ -791,18 +937,18 @@ private fun NexusMusicApp() {
                             isFavorite = track.id in favoriteIds,
                             onToggleFavorite = { toggleFavorite(track) },
                             onNext = ::playNext,
-                            onOpen = { showFullPlayer = true }
+                            onOpen = { sideDestination = null; showFullPlayer = true }
                         )
                     }
-                    NavigationBar(containerColor = Color(0xFF11141B), contentColor = Muted) {
+                    NavigationBar(containerColor = Background, contentColor = Muted) {
                         NavigationBarItem(
                             selected = selectedTab == "Início",
-                            onClick = { navigateToTab("Início") },
+                            onClick = { sideDestination = null; navigateToTab("Início") },
                             icon = { Icon(Icons.Rounded.Home, contentDescription = "Início") },
                             label = { Text("Início", fontSize = 10.sp) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Accent, selectedTextColor = Accent,
-                                indicatorColor = Color(0xFF293322), unselectedIconColor = Muted,
+                                indicatorColor = AccentTint, unselectedIconColor = Muted,
                                 unselectedTextColor = Muted
                             )
                         )
@@ -862,7 +1008,7 @@ private fun NexusMusicApp() {
                     onPlay = { track -> playTrack(track, queueTracks) },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; sideDestination = null; navigateToTab("Editor") },
+                    onEditMetadata = { track -> trackToEdit = track; sideDestination = null; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
                 )
@@ -895,9 +1041,12 @@ private fun NexusMusicApp() {
                 "Início" -> HomeScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks,
+                    musicDao = musicDao,
                     playlists = playlists,
                     currentTrack = currentTrack,
-                    onOpenCollection = { category, group -> requestedCollectionCategory = category; requestedCollectionGroup = group.takeIf { it.isNotBlank() }; navigateToTab("Biblioteca"); if (!permissionGranted) requestAudioPermission() },
+                    historyEntries = historyEntries,
+                    favoriteIds = favoriteIds,
+                    onOpenCollection = { category, group -> requestCollection(category, group.takeIf { it.isNotBlank() }); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null
@@ -913,17 +1062,18 @@ private fun NexusMusicApp() {
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     favoriteIds = favoriteIds,
                     playlists = playlists,
-                    requestedCategory = requestedCollectionCategory,
-                    requestedGroup = requestedCollectionGroup,
+                    collectionRequest = collectionRequest,
+                    onCollectionRequestConsumed = { collectionRequest = null },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
+                    onEditMetadata = { track -> trackToEdit = track; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
                     tracks = tracks, favoriteIds = favoriteIds, playlists = playlists,
+                    historyEntries = historyEntries,
                     openedPlaylist = openedPlaylist, onOpenPlaylist = { openedPlaylist = it },
                     onBack = { openedPlaylist = null }, onCreatePlaylist = ::createPlaylist,
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) }, onToggleFavorite = ::toggleFavorite,
@@ -931,14 +1081,17 @@ private fun NexusMusicApp() {
                     onRemoveFromPlaylist = ::removeFromPlaylist,
                     onImportM3u = { importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/plain")) },
                     onExportM3u = { name -> pendingM3uExportName = name; exportM3uLauncher.launch("$name.m3u") },
-                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
+                    onEditMetadata = { track -> trackToEdit = track; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
                 )
                 else -> MetadataEditorScreen(
                     modifier = Modifier.padding(padding),
-                    initialUri = trackToEditUri,
-                    onInitialUriConsumed = { trackToEditUri = null }
+                    initialUri = trackToEdit?.uri,
+                    onInitialUriConsumed = { trackToEdit = null },
+                    libraryTracks = tracks,
+                    initialTrack = trackToEdit,
+                    onLibraryModified = { coroutineScope.launch { refreshLibrary() } }
                 )
                 }
             }
@@ -1020,9 +1173,11 @@ private fun PlaylistScreen(
     onRemoveFromPlaylist: (String, MusicTrack) -> Unit,
     onImportM3u: () -> Unit,
     onExportM3u: (String) -> Unit,
+    historyEntries: List<PlaybackHistoryEntry>,
     currentTrackId: Long?,
     isPlaying: Boolean
 ) {
+    val context = LocalContext.current
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var renamingPlaylist by remember { mutableStateOf<String?>(null) }
@@ -1030,18 +1185,46 @@ private fun PlaylistScreen(
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
     val isFavorites = openedPlaylist == "♥ Favoritas"
     val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
-    val selectedTracks = selectedIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    val selectedTracks = remember(selectedIds, tracksById) { selectedIds.mapNotNull { tracksById[it] } }
+    // Smart playlists derived from history/library (Pulsar-style), keyed by
+    // internal ids so user playlists with the same display name never clash.
+    val smartMostPlayed = remember(historyEntries, tracksById) {
+        historyEntries.groupingBy { it.trackId }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .mapNotNull { tracksById[it.key] }.take(100)
+    }
+    val smartRecent = remember(historyEntries, tracksById) {
+        historyEntries.mapNotNull { tracksById[it.trackId] }.distinctBy { it.id }.take(100)
+    }
+    val smartLatest = remember(tracks) {
+        tracks.sortedByDescending { it.dateAdded }.take(100)
+    }
+    val smartSelectedTracks: List<MusicTrack>? = when (openedPlaylist) {
+        "smart:most" -> smartMostPlayed
+        "smart:recent" -> smartRecent
+        "smart:latest" -> smartLatest
+        else -> null
+    }
+    val effectiveSelectedTracks = smartSelectedTracks ?: selectedTracks
+    val openedTitle = when (openedPlaylist) {
+        "smart:most" -> "Mais tocadas"
+        "smart:recent" -> "Tocadas recentemente"
+        "smart:latest" -> "Últimas adições"
+        null -> "Suas playlists"
+        else -> openedPlaylist
+    }
     var visiblePlaylistTracks by remember(openedPlaylist) { mutableIntStateOf(100) }
     val playlistListState = rememberLazyListState()
     LaunchedEffect(openedPlaylist) {
         visiblePlaylistTracks = 100
         playlistListState.scrollToItem(0)
     }
-    LaunchedEffect(playlistListState, visiblePlaylistTracks, selectedTracks.size) {
+    LaunchedEffect(playlistListState, visiblePlaylistTracks, effectiveSelectedTracks.size) {
         snapshotFlow { playlistListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisibleIndex ->
-                if (lastVisibleIndex >= visiblePlaylistTracks - 20 && visiblePlaylistTracks < selectedTracks.size) {
-                    visiblePlaylistTracks = (visiblePlaylistTracks + 100).coerceAtMost(selectedTracks.size)
+                if (lastVisibleIndex >= visiblePlaylistTracks - 20 && visiblePlaylistTracks < effectiveSelectedTracks.size) {
+                    visiblePlaylistTracks = (visiblePlaylistTracks + 100).coerceAtMost(effectiveSelectedTracks.size)
                 }
             }
     }
@@ -1050,8 +1233,8 @@ private fun PlaylistScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (openedPlaylist != null) IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Voltar", tint = Color.White) }
             Column(Modifier.weight(1f)) {
-                Text(if (openedPlaylist == null) "Suas playlists" else openedPlaylist, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                Text(if (openedPlaylist == null) "Organize suas músicas" else "${selectedTracks.size} músicas", color = Muted, fontSize = 12.sp)
+                Text(openedTitle, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (openedPlaylist == null) "Organize suas músicas" else "${effectiveSelectedTracks.size} músicas", color = Muted, fontSize = 12.sp)
             }
             if (openedPlaylist == null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1061,7 +1244,7 @@ private fun PlaylistScreen(
                     ))
                     IconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "Criar playlist", tint = Accent) }
                 }
-            } else {
+            } else if (smartSelectedTracks == null) {
                 OverflowActionsMenu(actions = listOf("Exportar M3U" to { onExportM3u(openedPlaylist) }))
             }
         }
@@ -1069,6 +1252,10 @@ private fun PlaylistScreen(
         if (openedPlaylist == null) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item { PlaylistRow("♥ Favoritas", favoriteIds.size, true, onClick = { onOpenPlaylist("♥ Favoritas") }) }
+                item { Text("INTELIGENTES", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp) }
+                item { PlaylistRow("Mais tocadas", smartMostPlayed.size, true, smart = true, onClick = { onOpenPlaylist("smart:most") }) }
+                item { PlaylistRow("Tocadas recentemente", smartRecent.size, true, smart = true, onClick = { onOpenPlaylist("smart:recent") }) }
+                item { PlaylistRow("Últimas adições", smartLatest.size, true, smart = true, onClick = { onOpenPlaylist("smart:latest") }) }
                 items(playlists.keys.toList()) { name ->
                     PlaylistRow(
                         name, playlists[name]?.size ?: 0, false,
@@ -1079,15 +1266,19 @@ private fun PlaylistScreen(
                 }
                 if (playlists.isEmpty()) item { Text("Toque em + para criar sua primeira playlist.", color = Muted, fontSize = 13.sp) }
             }
-        } else if (selectedTracks.isEmpty()) {
-            Text("Esta playlist ainda não tem músicas. Abra Sua coleção e use o botão de adicionar em uma faixa.", color = Muted, fontSize = 13.sp)
+        } else if (effectiveSelectedTracks.isEmpty()) {
+            Text(
+                if (smartSelectedTracks != null) "Nenhuma música aqui ainda. Conforme você ouvir, esta lista se atualiza sozinha."
+                else "Esta playlist ainda não tem músicas. Abra Sua coleção e use o botão de adicionar em uma faixa.",
+                color = Muted, fontSize = 13.sp
+            )
         } else {
             LazyColumn(
                 state = playlistListState,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(selectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) Color(0xFF293322) else SurfaceDark).clickable { onPlay(track, selectedTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                items(effectiveSelectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) AccentTint else Color.Transparent).border(1.dp, if (track.id == currentTrackId) AccentBorder else Hairline, RoundedCornerShape(14.dp)).clickable { onPlay(track, effectiveSelectedTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (track.id == currentTrackId) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1096,15 +1287,17 @@ private fun PlaylistScreen(
                         }
                         OverflowActionsMenu(
                             actions = buildList {
-                                add("Reproduzir agora" to { onPlay(track, selectedTracks) })
+                                add("Reproduzir agora" to { onPlay(track, effectiveSelectedTracks) })
                                 add("Editar metadados" to { onEditMetadata(track) })
+                                add("Compartilhar" to { shareTrack(context, track) })
+                                add("Definir como toque" to { setTrackAsRingtone(context, track) })
                                 if (isFavorites) add("Remover dos favoritos" to { onToggleFavorite(track) })
-                                else add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
+                                else if (smartSelectedTracks == null) add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
                             }
                         )
                     }
                 }
-                if (visiblePlaylistTracks < selectedTracks.size) {
+                if (visiblePlaylistTracks < effectiveSelectedTracks.size) {
                     item(key = "playlist_load_more") {
                         Text(
                             "Carregando mais músicas…",
@@ -1142,21 +1335,56 @@ private fun PlaylistScreen(
 @Composable
 private fun PlaylistRow(
     name: String, count: Int, favorite: Boolean, onClick: () -> Unit,
-    onRename: () -> Unit = {}, onDelete: () -> Unit = {}
+    onRename: () -> Unit = {}, onDelete: () -> Unit = {}, smart: Boolean = false
 ) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SurfaceDark).padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(14.dp)).padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
+            Icon(if (smart) Icons.Rounded.AutoAwesome else if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text("$count músicas", color = Muted, fontSize = 11.sp)
             }
             Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
         }
-        if (!favorite) OverflowActionsMenu(
+        if (!favorite && !smart) OverflowActionsMenu(
             actions = listOf("Abrir playlist" to onClick, "Renomear" to onRename, "Excluir playlist" to onDelete)
         )
     }
+}
+
+private fun shareTrack(context: android.content.Context, track: MusicTrack) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "audio/*"
+        putExtra(Intent.EXTRA_STREAM, track.uri)
+        putExtra(Intent.EXTRA_TEXT, "${track.artist} — ${track.title}")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Compartilhar música"))
+    }.onFailure {
+        Toast.makeText(context, "Não foi possível compartilhar este arquivo.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun setTrackAsRingtone(context: android.content.Context, track: MusicTrack) {
+    if (!Settings.System.canWrite(context)) {
+        Toast.makeText(context, "Permita modificar as configurações do sistema e toque novamente.", Toast.LENGTH_LONG).show()
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+            )
+        }
+        return
+    }
+    val success = runCatching {
+        RingtoneManager.setActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE, track.uri)
+        true
+    }.getOrDefault(false)
+    Toast.makeText(
+        context,
+        if (success) "Toque definido: ${track.title}" else "Não foi possível definir o toque.",
+        Toast.LENGTH_SHORT
+    ).show()
 }
 
 private fun audioPermission(): String =
@@ -1206,7 +1434,8 @@ private fun loadLocalMusic(
         MediaStore.Audio.Media.DURATION,
         MediaStore.Audio.Media.YEAR,
         MediaStore.Audio.Media.DATA,
-        MediaStore.Audio.Media.ALBUM_ID
+        MediaStore.Audio.Media.ALBUM_ID,
+        MediaStore.Audio.Media.DATE_ADDED
     )
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
     val result = mutableListOf<MusicTrack>()
@@ -1226,6 +1455,7 @@ private fun loadLocalMusic(
         val yearColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
         val dataColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
         val albumIdColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+        val dateAddedColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
         val total = it.count.coerceAtLeast(1)
         var processed = 0
         var lastProgress = -1
@@ -1242,7 +1472,8 @@ private fun loadLocalMusic(
                 folder = it.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
                 duration = it.getLong(durationColumn),
                 uri = ContentUris.withAppendedId(collection, id),
-                albumId = it.getLong(albumIdColumn)
+                albumId = it.getLong(albumIdColumn),
+                dateAdded = it.getLong(dateAddedColumn)
             )
             processed++
             val progress = (processed * 100 / total).coerceIn(0, 100)
@@ -1253,22 +1484,83 @@ private fun loadLocalMusic(
 }
 
 
-private fun decodeArtwork(bytes: ByteArray): Bitmap? = runCatching {
+private fun decodeArtwork(bytes: ByteArray, maxDimension: Int = 256): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
-    while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) sample *= 2
+    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
+
+private fun suggestedAccentFromBitmap(bitmap: Bitmap): Color {
+    val stepX = maxOf(1, bitmap.width / 24)
+    val stepY = maxOf(1, bitmap.height / 24)
+    var redSum = 0L
+    var greenSum = 0L
+    var blueSum = 0L
+    var sampled = 0L
+    var y = 0
+    while (y < bitmap.height) {
+        var x = 0
+        while (x < bitmap.width) {
+            val pixel = bitmap.getPixel(x, y)
+            if (android.graphics.Color.alpha(pixel) >= 128) {
+                val red = android.graphics.Color.red(pixel)
+                val green = android.graphics.Color.green(pixel)
+                val blue = android.graphics.Color.blue(pixel)
+                val luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
+                if (luminance in 0.12..0.88) {
+                    redSum += red
+                    greenSum += green
+                    blueSum += blue
+                    sampled++
+                }
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    if (sampled == 0L) return Accent
+    val avgRed = (redSum / sampled).toInt()
+    val avgGreen = (greenSum / sampled).toInt()
+    val avgBlue = (blueSum / sampled).toInt()
+    val avgLuminance = (0.299 * avgRed + 0.587 * avgGreen + 0.114 * avgBlue) / 255.0
+    return if (avgLuminance < 0.18 || avgLuminance > 0.85) Accent else Color(avgRed, avgGreen, avgBlue)
+}
+
+@Composable
+private fun rememberCoverAccent(track: MusicTrack, maxDimension: Int): Color {
+    var accent by remember(track.id, track.albumId, maxDimension) { mutableStateOf(Accent) }
+    LaunchedEffect(track.id, track.albumId, maxDimension) {
+        val key = if (track.albumId > 0L) "album:${track.albumId}@$maxDimension" else "track:${track.id}@$maxDimension"
+        var attempts = 0
+        while (attempts < 24) {
+            val cached = artworkCache.get(key)
+            if (cached != null) {
+                accent = withContext(Dispatchers.Default) { suggestedAccentFromBitmap(cached) }
+                break
+            }
+            attempts++
+            kotlinx.coroutines.delay(250L)
+        }
+    }
+    return accent
+}
 
 @Composable
 private fun TrackArtwork(
     track: MusicTrack,
     modifier: Modifier = Modifier,
-    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    maxDimension: Int = 256
 ) {
     val context = LocalContext.current
-    val artworkKey = remember(track.id, track.albumId) { if (track.albumId > 0L) "album:${track.albumId}" else "track:${track.id}" }
+    // The requested size is part of the key so a small list thumbnail never
+    // replaces the larger artwork shown in the full player (and vice versa).
+    val artworkKey = remember(track.id, track.albumId, maxDimension) {
+        val base = if (track.albumId > 0L) "album:${track.albumId}" else "track:${track.id}"
+        "$base@$maxDimension"
+    }
     var artwork by remember(artworkKey) { mutableStateOf(artworkCache.get(artworkKey)) }
     LaunchedEffect(artworkKey, track.uri) {
         artwork = artworkCache.get(artworkKey) ?: withContext(Dispatchers.IO) {
@@ -1276,23 +1568,27 @@ private fun TrackArtwork(
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(context, track.uri)
-                    retriever.embeddedPicture?.let(::decodeArtwork)
+                    retriever.embeddedPicture?.let { decodeArtwork(it, maxDimension) }
                 } finally { retriever.release() }
             }.getOrNull()
             val decoded = embedded ?: if (track.albumId > 0L) runCatching {
                 val artUri = Uri.parse("content://media/external/audio/albumart/${track.albumId}")
-                context.contentResolver.openInputStream(artUri)?.use { decodeArtwork(it.readBytes()) }
+                context.contentResolver.openInputStream(artUri)?.use { decodeArtwork(it.readBytes(), maxDimension) }
             }.getOrNull() else null
             decoded?.let { artworkCache.put(artworkKey, it) }
             decoded
         }
     }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
+    Box(
+        modifier.clip(RoundedCornerShape(10.dp)).background(SurfaceDark).padding(1.dp)
+            .border(1.dp, Hairline, RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center
+    ) {
         val image = artwork
         if (image != null) {
             Image(image.asImageBitmap(), contentDescription = "Capa de ${track.album}", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            Icon(fallbackIcon, null, tint = Accent, modifier = Modifier.fillMaxSize(0.48f))
+            Icon(fallbackIcon, null, tint = Muted, modifier = Modifier.fillMaxSize(0.48f))
         }
     }
 }
@@ -1302,17 +1598,26 @@ private fun TrackArtwork(
 private fun HomeScreen(
     modifier: Modifier = Modifier,
     tracks: List<MusicTrack>,
+    musicDao: MusicTrackDao,
     playlists: Map<String, Set<Long>>,
     currentTrack: MusicTrack?,
+    historyEntries: List<PlaybackHistoryEntry>,
+    favoriteIds: Set<Long>,
     onOpenCollection: (String, String) -> Unit,
     onOpenPlaylists: (String?) -> Unit,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     loadingProgress: Int? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchDropdownOpen by remember { mutableStateOf(false) }
     val query = searchQuery.trim()
-    val searchableTracks = remember(tracks) {
-        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+    // Built off the main thread: concatenating a lowercase search string for
+    // every track (~12k) inside remember() janked the first composition.
+    var searchableTracks by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
+    LaunchedEffect(tracks) {
+        searchableTracks = withContext(Dispatchers.Default) {
+            tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+        }
     }
     var matchingTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var matchingGroups by remember { mutableStateOf<List<Triple<String, String, List<MusicTrack>>>>(emptyList()) }
@@ -1337,23 +1642,20 @@ private fun HomeScreen(
                     .map { (track, _) -> track }
                     .toList()
                 val lists = playlists.keys.filter { it.contains(query, ignoreCase = true) }
-                val artistMatches = music.filter { it.artist.contains(query, ignoreCase = true) }
-                val albumMatches = music.filter { it.album.contains(query, ignoreCase = true) }
-                val genreMatches = music.filter { it.genre.contains(query, ignoreCase = true) }
-                val yearMatches = music.filter { it.year > 0 && it.year.toString().contains(query) }
 
-                val seedTracks = listOf(artistMatches, albumMatches, genreMatches, yearMatches)
-                    .flatten().distinctBy { it.id }.ifEmpty { music }
-
-                // Home displays exactly one consolidated entry per metadata category.
-                // Opening an entry transfers the query to the category screen, where its
-                // related albums/artists/genres/years are expanded into their own list.
-                val groups = if (seedTracks.isEmpty()) emptyList() else listOf(
-                    Triple("Artistas", if (artistMatches.isNotEmpty()) query else "Artistas relacionados", seedTracks),
-                    Triple("Álbuns", "Álbuns relacionados", seedTracks),
-                    Triple("Gêneros", "Gêneros relacionados", seedTracks),
-                    Triple("Ano", "Anos relacionados", seedTracks)
-                )
+                // One concrete entry per matching artist/album/genre/year, so
+                // choosing a result opens that exact group's list in Biblioteca.
+                val groups = listOf(
+                    "Artistas" to music.groupBy { it.artist },
+                    "Álbuns" to music.groupBy { it.album },
+                    "Gêneros" to music.groupBy { it.genre },
+                    "Ano" to music.filter { it.year > 0 }.groupBy { it.year.toString() }
+                ).flatMap { (type, grouped) ->
+                    grouped.entries
+                        .filter { (name, _) -> name.contains(query, ignoreCase = true) }
+                        .sortedBy { it.key.lowercase() }
+                        .map { (name, tracksInGroup) -> Triple(type, name, tracksInGroup) }
+                }
                 music to (lists to groups)
             }
             matchingTracks = result.first
@@ -1373,26 +1675,130 @@ private fun HomeScreen(
                 }
             }
     }
-    val albumCount = remember(tracks) { tracks.asSequence().map { it.album }.filter { it.isNotBlank() }.distinct().count() }
-    val artistCount = remember(tracks) { tracks.asSequence().map { it.artist }.filter { it.isNotBlank() }.distinct().count() }
-    val genreCount = remember(tracks) { tracks.asSequence().map { it.genre }.filter { it.isNotBlank() }.distinct().count() }
-    val yearCount = remember(tracks) { tracks.asSequence().map { it.year }.filter { it > 0 }.distinct().count() }
+    var albumCount by remember { mutableIntStateOf(0) }
+    var artistCount by remember { mutableIntStateOf(0) }
+    var genreCount by remember { mutableIntStateOf(0) }
+    var yearCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tracks, musicDao) {
+        val counts = withContext(Dispatchers.IO) {
+            intArrayOf(
+                musicDao.countDistinctAlbums(),
+                musicDao.countDistinctArtists(),
+                musicDao.countDistinctGenres(),
+                musicDao.countDistinctYears()
+            )
+        }
+        albumCount = counts[0]
+        artistCount = counts[1]
+        genreCount = counts[2]
+        yearCount = counts[3]
+    }
+
+    // Mixed home shelves (Spotify/YouTube-style), all derived locally from the
+    // library and playback history — no online sources involved.
+    val homeListState = rememberLazyListState()
+    val homeScope = rememberCoroutineScope()
+    var selectedChip by rememberSaveable { mutableStateOf("Tudo") }
+    val greeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 0..11 -> "Bom dia"
+            in 12..17 -> "Boa tarde"
+            else -> "Boa noite"
+        }
+    }
+    val formattedTrackCount = remember(tracks.size) {
+        NumberFormat.getInstance(Locale("pt", "BR")).format(tracks.size)
+    }
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    val smartMostPlayed = remember(historyEntries, tracksById) {
+        historyEntries.groupingBy { it.trackId }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .mapNotNull { tracksById[it.key] }.take(100)
+    }
+    val smartRecent = remember(historyEntries, tracksById) {
+        historyEntries.mapNotNull { tracksById[it.trackId] }.distinctBy { it.id }.take(100)
+    }
+    val smartLatest = remember(tracks) { tracks.sortedByDescending { it.dateAdded }.take(100) }
+    val listenAgain = remember(historyEntries, tracksById) {
+        historyEntries.mapNotNull { entry -> tracksById[entry.trackId]?.let { it to entry.playedAt } }
+            .distinctBy { it.first.id }.take(15)
+    }
+    val listenAgainTracks = remember(listenAgain) { listenAgain.map { it.first } }
+    val topArtists = remember(tracks, historyEntries, tracksById) {
+        val playedCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.artist }.eachCount()
+        val playedArtists = playedCounts.entries.filter { it.key != null }.sortedByDescending { it.value }.mapNotNull { it.key }
+        val byArtist = tracks.groupBy { it.artist }
+        val libraryArtists = byArtist.entries.sortedByDescending { it.value.size }.map { it.key }
+        (playedArtists + libraryArtists).distinct().take(10).mapNotNull { artistName ->
+            byArtist[artistName]?.firstOrNull()?.let { artistName to it }
+        }
+    }
+    val mixOfTheDay = remember(tracks) {
+        val calendar = Calendar.getInstance()
+        val seed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR)
+        tracks.shuffled(kotlin.random.Random(seed)).take(20)
+    }
+    val notHeardMix = remember(tracks, historyEntries) {
+        val heardIds = historyEntries.mapTo(HashSet()) { it.trackId }
+        val calendar = Calendar.getInstance()
+        val seed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR) + 777L
+        tracks.filter { it.id !in heardIds }.shuffled(kotlin.random.Random(seed)).take(20)
+    }
+    // Category mixes (artist/album/genre/decade/playlist), date-seeded shuffles
+    // derived entirely from the local library and history.
+    val homeMixes = remember(tracks, topArtists, playlists, tracksById, historyEntries) {
+        val calendar = Calendar.getInstance()
+        val daySeed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR)
+        val mixes = mutableListOf<Triple<String, String, List<MusicTrack>>>()
+        topArtists.take(3).forEach { (artistName, _) ->
+            val list = tracks.filter { it.artist == artistName }
+                .shuffled(kotlin.random.Random(daySeed + artistName.hashCode())).take(50)
+            if (list.isNotEmpty()) mixes += Triple("Mix $artistName", "Artista", list)
+        }
+        tracks.groupBy { it.genre }.entries
+            .filter { (genreName, list) -> genreName.isNotBlank() && !genreName.equals("Gênero não informado", ignoreCase = true) && list.size >= 3 }
+            .sortedByDescending { it.value.size }.take(3)
+            .forEach { (genreName, list) ->
+                mixes += Triple("Mix $genreName", "Gênero", list.shuffled(kotlin.random.Random(daySeed + genreName.hashCode())).take(50))
+            }
+        tracks.filter { it.year > 0 }.groupBy { (it.year / 10) * 10 }.entries
+            .filter { it.value.size >= 10 }
+            .sortedByDescending { it.value.size }.take(2)
+            .forEach { (decade, list) ->
+                mixes += Triple("Anos $decade", "Década", list.shuffled(kotlin.random.Random(daySeed + decade.toLong())).take(50))
+            }
+        val albumPlayCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.let { it.artist to it.album } }.eachCount()
+        val topAlbumKeys = (albumPlayCounts.entries.filter { it.key != null }.sortedByDescending { it.value }.mapNotNull { it.key } +
+            tracks.groupBy { it.artist to it.album }.entries.sortedByDescending { it.value.size }.map { it.key })
+            .distinct().take(2)
+        topAlbumKeys.forEach { (artistName, albumName) ->
+            val list = tracks.filter { it.artist == artistName && it.album == albumName }
+                .shuffled(kotlin.random.Random(daySeed + (artistName + albumName).hashCode())).take(50)
+            if (list.size >= 2) mixes += Triple(albumName, "Álbum • $artistName", list)
+        }
+        playlists.entries.take(3).forEach { (name, ids) ->
+            val list = ids.mapNotNull { tracksById[it] }.shuffled(kotlin.random.Random(daySeed + name.hashCode())).take(50)
+            if (list.isNotEmpty()) mixes += Triple("Mix $name", "Playlist", list)
+        }
+        mixes
+    }
 
     LazyColumn(
+        state = homeListState,
         modifier = modifier.fillMaxSize().background(Background),
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
         if (loadingProgress != null) {
             item {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceDark).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Carregando sua coleção...", color = Color.White, fontSize = 12.sp)
                         Text("$loadingProgress%", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     LinearProgressIndicator(
                         progress = { loadingProgress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                        modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape),
                         color = Accent,
                         trackColor = Color(0xFF343A45)
                     )
@@ -1400,37 +1806,42 @@ private fun HomeScreen(
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("NEXUS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                    Text("MUSIC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                }
-                Box(Modifier.size(44.dp).clip(CircleShape).background(SurfaceDark), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Headphones, null, tint = Accent)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("NEXUS MUSIC", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                Text(greeting, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (tracks.isEmpty()) "Sua biblioteca está carregando…"
+                    else "$formattedTrackCount músicas na sua biblioteca",
+                    color = Muted, fontSize = 12.sp
+                )
             }
         }
         item {
             Box(Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    onValueChange = { searchQuery = it; searchDropdownOpen = true },
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) searchDropdownOpen = true },
                     singleLine = true,
                     placeholder = { Text("Buscar músicas, artistas, álbuns...", color = Muted) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                            IconButton(onClick = { searchQuery = ""; searchDropdownOpen = false }) {
                                 Icon(Icons.Rounded.Close, "Limpar busca", tint = Muted)
                             }
                         }
                     },
-                    shape = RoundedCornerShape(18.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = AccentBorder, unfocusedBorderColor = Hairline,
+                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent
+                    )
                 )
                 DropdownMenu(
-                    expanded = query.length >= 2,
-                    onDismissRequest = {},
+                    expanded = searchDropdownOpen && query.length >= 2,
+                    onDismissRequest = { searchDropdownOpen = false },
                     modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
                     properties = PopupProperties(focusable = false)
                 ) {
@@ -1451,7 +1862,7 @@ private fun HomeScreen(
                             Row(
                                 Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
                                     .background(SurfaceDark)
-                                    .clickable { onOpenCollection(type, "__RELATED_SEARCH__:$query") }
+                                    .clickable { searchQuery = ""; searchDropdownOpen = false; onOpenCollection(type, name) }
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1477,10 +1888,15 @@ private fun HomeScreen(
                         matchingTracks.take((visibleSearchResults - matchingGroups.size).coerceAtLeast(0)).forEach { track ->
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(SurfaceDark).clickable { onPlay(track, matchingTracks) }.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    .background(SurfaceDark).clickable {
+                                        searchQuery = ""
+                                        searchDropdownOpen = false
+                                        onPlay(track, matchingTracks)
+                                        onOpenCollection("Músicas", "__RELATED_SEARCH__:${track.title}")
+                                    }.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote)
+                                TrackArtwork(track, Modifier.size(36.dp), Icons.Rounded.MusicNote, maxDimension = 128)
                                 Column(Modifier.weight(1f).padding(horizontal = 9.dp), verticalArrangement = Arrangement.Center) {
                                     Text(track.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1491,7 +1907,7 @@ private fun HomeScreen(
                         matchingPlaylists.take((visibleSearchResults - matchingTracks.size - matchingGroups.size).coerceAtLeast(0)).forEach { name ->
                             Row(
                                 Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(SurfaceDark).clickable { onOpenPlaylists(name) }.padding(horizontal = 10.dp),
+                                    .background(SurfaceDark).clickable { searchQuery = ""; searchDropdownOpen = false; onOpenPlaylists(name) }.padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(20.dp))
@@ -1505,6 +1921,156 @@ private fun HomeScreen(
                                 color = Muted, fontSize = 10.sp,
                                 modifier = Modifier.fillMaxWidth().padding(8.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf("Tudo", "Recentes", "Mais tocadas", "Artistas", "Álbuns", "Últimas adições"), key = { it }) { chip ->
+                    val chipSelected = selectedChip == chip
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50.dp))
+                            .background(if (chipSelected) AccentTint else Color.Transparent)
+                            .border(1.dp, if (chipSelected) AccentBorder else Hairline, RoundedCornerShape(50.dp))
+                            .clickable {
+                                selectedChip = chip
+                                when (chip) {
+                                    "Recentes" -> onOpenPlaylists("smart:recent")
+                                    "Mais tocadas" -> onOpenPlaylists("smart:most")
+                                    "Últimas adições" -> onOpenPlaylists("smart:latest")
+                                    "Artistas" -> onOpenCollection("Artistas", "")
+                                    "Álbuns" -> onOpenCollection("Álbuns", "")
+                                    else -> homeScope.launch { homeListState.animateScrollToItem(0) }
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(chip, color = if (chipSelected) Accent else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Escolhas rápidas", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HomeQuickPick("Favoritas", "${favoriteIds.size} músicas", tracksById[favoriteIds.firstOrNull()], Icons.Rounded.Favorite, Modifier.weight(1f)) { onOpenPlaylists("♥ Favoritas") }
+                    HomeQuickPick("Mais tocadas", "${smartMostPlayed.size} músicas", smartMostPlayed.firstOrNull(), Icons.Rounded.TrendingUp, Modifier.weight(1f)) { onOpenPlaylists("smart:most") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HomeQuickPick("Tocadas recentemente", "${smartRecent.size} músicas", smartRecent.firstOrNull(), Icons.Rounded.History, Modifier.weight(1f)) { onOpenPlaylists("smart:recent") }
+                    HomeQuickPick("Últimas adições", "${smartLatest.size} músicas", smartLatest.firstOrNull(), Icons.Rounded.NewReleases, Modifier.weight(1f)) { onOpenPlaylists("smart:latest") }
+                }
+                HomeQuickPick("Mix do dia", "${mixOfTheDay.size} músicas • muda todo dia", mixOfTheDay.firstOrNull(), Icons.Rounded.AutoAwesome, Modifier.fillMaxWidth()) {
+                    mixOfTheDay.firstOrNull()?.let { onPlay(it, mixOfTheDay) }
+                }
+            }
+        }
+        if (listenAgain.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ouvir de novo", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onOpenPlaylists("smart:recent") }) { Text("Ver tudo", color = Accent, fontSize = 12.sp) }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(listenAgain, key = { it.first.id }) { (track, playedAt) ->
+                            Column(Modifier.width(132.dp).clickable { onPlay(track, listenAgainTracks) }) {
+                                TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.MusicNote, maxDimension = 256)
+                                Spacer(Modifier.height(8.dp))
+                                Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(relativePlayedLabel(playedAt), color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (topArtists.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Seus artistas", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(topArtists, key = { it.first }) { (artistName, representative) ->
+                            Column(
+                                Modifier.width(84.dp).clickable { onOpenCollection("Artistas", artistName) },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    Modifier.size(84.dp).clip(CircleShape).background(SurfaceDark)
+                                        .border(1.dp, Hairline, CircleShape)
+                                ) {
+                                    TrackArtwork(representative, Modifier.fillMaxSize(), Icons.Rounded.Person, maxDimension = 128)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(artistName, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (mixOfTheDay.isNotEmpty() || notHeardMix.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Feito para você", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (mixOfTheDay.isNotEmpty()) {
+                            HomeMixCard("Mix do dia", "Muda todo dia", mixOfTheDay.first(), Modifier.weight(1f)) { onPlay(mixOfTheDay.first(), mixOfTheDay) }
+                        }
+                        if (notHeardMix.isNotEmpty()) {
+                            HomeMixCard("Não ouvidas há tempo", "Fora do seu histórico", notHeardMix.first(), Modifier.weight(1f)) { onPlay(notHeardMix.first(), notHeardMix) }
+                        }
+                    }
+                }
+            }
+        }
+        if (homeMixes.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Mixes para você", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(homeMixes, key = { "${it.second}:${it.first}" }) { (label, category, mixTracks) ->
+                            Column(Modifier.width(140.dp).clickable { mixTracks.firstOrNull()?.let { onPlay(it, mixTracks) } }) {
+                                TrackArtwork(mixTracks.first(), Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.AutoAwesome, maxDimension = 256)
+                                Spacer(Modifier.height(8.dp))
+                                Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$category • ${mixTracks.size} faixas", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (playlists.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Suas playlists", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onOpenPlaylists(null) }) { Text("Ver tudo", color = Accent, fontSize = 12.sp) }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(playlists.entries.toList(), key = { it.key }) { (name, ids) ->
+                            val firstTrack = ids.firstOrNull()?.let { tracksById[it] }
+                            Column(Modifier.width(132.dp).clickable { onOpenPlaylists(name) }) {
+                                if (firstTrack != null) {
+                                    TrackArtwork(firstTrack, Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.QueueMusic, maxDimension = 256)
+                                } else {
+                                    Box(
+                                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(AccentTint)
+                                            .border(1.dp, Hairline, RoundedCornerShape(16.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.QueueMusic, null, tint = Accent)
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${ids.size} músicas", color = Muted, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -1529,12 +2095,12 @@ private fun HomeScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("TOCANDO AGORA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("TOCANDO AGORA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SurfaceDark).padding(16.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(20.dp)).padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF293322)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(AccentTint), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.GraphicEq, null, tint = Accent, modifier = Modifier.size(30.dp))
                     }
                     Column(Modifier.weight(1f).padding(start = 13.dp)) {
@@ -1557,12 +2123,83 @@ private fun QuickCard(
     onClick: () -> Unit
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(SurfaceDark).clickable(onClick = onClick).padding(14.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(icon, null, tint = Accent, modifier = Modifier.size(23.dp))
         Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         Text(detail, color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun HomeQuickPick(
+    label: String,
+    detail: String,
+    track: MusicTrack?,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Color.Transparent)
+            .border(1.dp, Hairline, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (track != null) {
+            TrackArtwork(track, Modifier.size(44.dp), icon, maxDimension = 128)
+        } else {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(AccentTint)
+                    .border(1.dp, Hairline, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = Accent, modifier = Modifier.size(20.dp))
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun HomeMixCard(
+    label: String,
+    detail: String,
+    track: MusicTrack,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color.Transparent)
+            .border(1.dp, Hairline, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick).padding(10.dp)
+    ) {
+        TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1.4f), Icons.Rounded.AutoAwesome, maxDimension = 256)
+        Spacer(Modifier.height(10.dp))
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(detail, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun relativePlayedLabel(playedAtMs: Long): String {
+    val diffMs = (System.currentTimeMillis() - playedAtMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    return when {
+        minutes < 1L -> "agora"
+        minutes < 60L -> "há $minutes min"
+        hours < 24L -> "há $hours h"
+        days < 30L -> if (days == 1L) "há 1 dia" else "há $days dias"
+        else -> {
+            val months = days / 30L
+            if (months == 1L) "há 1 mês" else "há $months meses"
+        }
     }
 }
 
@@ -1579,8 +2216,8 @@ private fun CollectionScreen(
     favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
-    requestedCategory: String,
-    requestedGroup: String?,
+    collectionRequest: CollectionNavigationRequest?,
+    onCollectionRequestConsumed: () -> Unit,
     currentTrackId: Long?,
     isPlaying: Boolean
 ) {
@@ -1612,16 +2249,53 @@ private fun CollectionScreen(
         selectedTrackIds = if (track.id in selectedTrackIds) selectedTrackIds - track.id
         else selectedTrackIds + track.id
     }
-    LaunchedEffect(requestedCategory, requestedGroup) {
-        category = requestedCategory
-        val relatedQuery = requestedGroup
+    // One-shot navigation requests from Home (cards/search results). Applied
+    // once and consumed, so re-entering this tab never resurrects stale
+    // category/group/search, and tapping the same card always works.
+    LaunchedEffect(collectionRequest) {
+        val request = collectionRequest ?: return@LaunchedEffect
+        val relatedQuery = request.group
             ?.takeIf { it.startsWith("__RELATED_SEARCH__:") }
             ?.removePrefix("__RELATED_SEARCH__:")
-        selectedGroup = requestedGroup?.takeUnless { it.startsWith("__RELATED_SEARCH__:") }
-        if (relatedQuery != null) searchQuery = relatedQuery
-        if (requestedCategory == "Gêneros") onLoadGenres()
+        category = request.category
+        selectedGroup = request.group?.takeUnless { it.startsWith("__RELATED_SEARCH__:") }
+        searchQuery = relatedQuery ?: ""
+        if (request.category == "Gêneros") onLoadGenres()
+        onCollectionRequestConsumed()
     }
     val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano", "Pastas")
+    // Group lists and the tracks inside a group come from SQL paging, like the
+    // "Músicas" list already did, instead of grouping/filtering the library in memory.
+    val pagedGroupsFlow = remember(category, musicDao) {
+        Pager(
+            config = PagingConfig(pageSize = 50, initialLoadSize = 50, prefetchDistance = 15, enablePlaceholders = false)
+        ) {
+            when (category) {
+                "Artistas" -> musicDao.artistGroupsPagingSource()
+                "Gêneros" -> musicDao.genreGroupsPagingSource()
+                "Ano" -> musicDao.yearGroupsPagingSource()
+                "Pastas" -> musicDao.folderGroupsPagingSource()
+                // "Álbuns"; also the unused placeholder while on "Músicas".
+                else -> musicDao.albumGroupsPagingSource()
+            }
+        }.flow
+    }
+    val pagedGroups = pagedGroupsFlow.collectAsLazyPagingItems()
+    val pagedGroupTracksFlow = remember(category, selectedGroup, musicDao) {
+        Pager(
+            config = PagingConfig(pageSize = 50, initialLoadSize = 50, prefetchDistance = 15, enablePlaceholders = false)
+        ) {
+            when (category) {
+                "Álbuns" -> musicDao.albumTracksPagingSource(selectedGroup ?: "")
+                "Artistas" -> musicDao.artistTracksPagingSource(selectedGroup ?: "")
+                "Gêneros" -> musicDao.genreTracksPagingSource(selectedGroup ?: "")
+                "Ano" -> musicDao.yearTracksPagingSource(selectedGroup ?: "")
+                "Pastas" -> musicDao.folderTracksPagingSource(selectedGroup ?: "")
+                else -> musicDao.pagingSource()
+            }
+        }.flow
+    }
+    val pagedGroupTracks = pagedGroupTracksFlow.collectAsLazyPagingItems()
     var visibleTrackCount by remember(category, searchQuery, selectedGroup) { mutableIntStateOf(100) }
     val libraryListState = rememberLazyListState()
 
@@ -1636,8 +2310,12 @@ private fun CollectionScreen(
         else selectedGroup = null
     }
 
-    val searchableTracks = remember(tracks) {
-        tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+    // Built off the main thread for the same reason as in HomeScreen.
+    var searchableTracks by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
+    LaunchedEffect(tracks) {
+        searchableTracks = withContext(Dispatchers.Default) {
+            tracks.map { track -> track to "${track.title} ${track.artist} ${track.album} ${track.genre} ${track.year} ${track.folder}".lowercase() }
+        }
     }
     var filteredTracks by remember { mutableStateOf(tracks) }
     val displayTracks = filteredTracks
@@ -1653,50 +2331,28 @@ private fun CollectionScreen(
         }
     }
 
-    var groupedTracks by remember { mutableStateOf<Map<String, List<MusicTrack>>>(emptyMap()) }
-    LaunchedEffect(category, filteredTracks) {
-        groupedTracks = withContext(Dispatchers.Default) {
-            when (category) {
-                "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
-                "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
-                "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
-                "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-                    .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
-                "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
-                else -> emptyMap()
-            }
-        }
-    }
-
-    val groupNames = groupedTracks.keys.toList()
     val isUnifiedSearch = debouncedSearchQuery.isNotBlank()
-    val unifiedSearchGroups = remember(tracks, debouncedSearchQuery) {
+    // Search groups come from SQL GROUP BY counts on the Room index, instead of
+    // grouping the whole in-memory library on each debounced query.
+    var unifiedSearchGroups by remember { mutableStateOf<List<Triple<String, String, Int>>>(emptyList()) }
+    LaunchedEffect(debouncedSearchQuery, musicDao) {
         val query = debouncedSearchQuery.trim()
-        if (query.isBlank()) emptyList()
-        else {
-            listOf(
-                "Artistas" to tracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } },
-                "Álbuns" to tracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } },
-                "Gêneros" to tracks.groupBy { it.genre.ifBlank { "Gênero não informado" } },
-                "Ano" to tracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-            ).flatMap { (type, groups) ->
-                groups.entries
-                    .filter { it.key.contains(query, ignoreCase = true) }
-                    .map { entry -> Triple(type, entry.key, entry.value) }
-            }.sortedWith(
-                compareBy<Triple<String, String, List<MusicTrack>>> {
-                    listOf("Artistas", "Álbuns", "Gêneros", "Ano").indexOf(it.first)
-                }.thenBy { it.second.lowercase() }
-            )
+        unifiedSearchGroups = if (query.isBlank()) emptyList() else withContext(Dispatchers.IO) {
+            musicDao.searchArtistGroups(query).map { Triple("Artistas", it.name, it.trackCount) } +
+                musicDao.searchAlbumGroups(query).map { Triple("Álbuns", it.name, it.trackCount) } +
+                musicDao.searchGenreGroups(query).map { Triple("Gêneros", it.name, it.trackCount) } +
+                musicDao.searchYearGroups(query).map { Triple("Ano", it.name, it.trackCount) }
         }
     }
-    // Search narrows group tiles; opening one shows every track in that group.
-    val selectedGroupTracks = remember(tracks, category, selectedGroup) {
-        val group = selectedGroup
-        if (group == null) emptyList() else tracks.filter { track ->
+    // Tap-time source for playing from a group detail screen. The detail list
+    // itself is SQL-paged; this runs once per tap, not per recomposition.
+    // (Artist matching is now exact, consistent with the paged detail query.)
+    fun tracksOfGroup(group: String?): List<MusicTrack> {
+        if (group == null) return emptyList()
+        return tracks.filter { track ->
             when (category) {
                 "Álbuns" -> track.album.ifBlank { "Álbum desconhecido" } == group
-                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" }.contains(group, ignoreCase = true)
+                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" } == group
                 "Gêneros" -> track.genre.ifBlank { "Gênero não informado" } == group
                 "Ano" -> (if (track.year > 0) track.year.toString() else "Ano não informado") == group
                 "Pastas" -> track.folder.ifBlank { "Pasta desconhecida" } == group
@@ -1705,13 +2361,15 @@ private fun CollectionScreen(
         }
     }
     val itemCount = when {
-        category in groupCategories && selectedGroup == null -> groupNames.size
-        category in groupCategories -> selectedGroupTracks.size
+        category in groupCategories && selectedGroup == null -> pagedGroups.itemCount
+        category in groupCategories -> pagedGroupTracks.itemCount
         else -> displayTracks.size
     }
 
     LaunchedEffect(libraryListState, visibleTrackCount, itemCount, category) {
-        if (category == "Músicas") return@LaunchedEffect
+        // Group lists/details are SQL-paged now; manual windowing remains only
+        // as a fallback for non-group categories.
+        if (category == "Músicas" || category in groupCategories) return@LaunchedEffect
         snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisibleIndex ->
                 if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < itemCount) {
@@ -1724,7 +2382,7 @@ private fun CollectionScreen(
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(category, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                Text(category, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     when (category) {
                         "Músicas" -> "${tracks.size} músicas"
@@ -1742,7 +2400,7 @@ private fun CollectionScreen(
         }
         if (selectedTrackIds.isNotEmpty()) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF293322)).padding(8.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(AccentTint).border(1.dp, AccentBorder, RoundedCornerShape(12.dp)).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1779,7 +2437,7 @@ private fun CollectionScreen(
                     },
                     label = { Text(item, fontSize = 12.sp) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFF293322),
+                        selectedContainerColor = AccentTint,
                         selectedLabelColor = Accent,
                         labelColor = Muted
                     )
@@ -1798,14 +2456,15 @@ private fun CollectionScreen(
                 }
             },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF343A46),
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                focusedBorderColor = AccentBorder, unfocusedBorderColor = Hairline,
                 focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Accent
             )
         )
         Spacer(Modifier.height(14.dp))
         when {
             !permissionGranted -> Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(20.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(18.dp)).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(Icons.Rounded.FolderOpen, null, tint = Accent, modifier = Modifier.size(36.dp))
@@ -1824,6 +2483,18 @@ private fun CollectionScreen(
                 color = Muted, fontSize = 13.sp
             )
             (category == "Músicas" || isUnifiedSearch) && pagedMusic.loadState.refresh is LoadState.Loading -> {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            !isUnifiedSearch && category in groupCategories && selectedGroup == null &&
+                pagedGroups.loadState.refresh is LoadState.Loading -> {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            !isUnifiedSearch && category in groupCategories && selectedGroup != null &&
+                pagedGroupTracks.loadState.refresh is LoadState.Loading -> {
                 Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Accent)
                 }
@@ -1866,11 +2537,12 @@ private fun CollectionScreen(
                                 key = { "unified_${it.first}_${it.second}" },
                                 contentType = { "search_group" }
                             ) { result ->
-                                val (type, name, matchingTracks) = result
+                                val (type, name, trackCount) = result
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(SurfaceDark)
+                                        .background(Color.Transparent)
+                                        .border(1.dp, Hairline, RoundedCornerShape(12.dp))
                                         .clickable {
                                             category = type
                                             selectedGroup = name
@@ -1880,7 +2552,7 @@ private fun CollectionScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
-                                        Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF293322)),
+                                        Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(AccentTint),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
@@ -1897,7 +2569,7 @@ private fun CollectionScreen(
                                     Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
                                         Text(name, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            type + " · " + matchingTracks.size + " " + if (matchingTracks.size == 1) "música" else "músicas",
+                                            type + " · " + trackCount + " " + if (trackCount == 1) "música" else "músicas",
                                             color = Muted, fontSize = 11.sp
                                         )
                                     }
@@ -1931,7 +2603,8 @@ private fun CollectionScreen(
                                         folder = entity.folder,
                                         duration = entity.duration,
                                         uri = Uri.parse(entity.uri),
-                                        albumId = entity.albumId
+                                        albumId = entity.albumId,
+                                        dateAdded = entity.dateAdded
                                     )
                                     CollectionTrackRow(
                                         track, favoriteIds, playlists,
@@ -1953,18 +2626,25 @@ private fun CollectionScreen(
                             }
                         }
                     } else if (category in groupCategories && selectedGroup == null) {
-                        items(groupNames.take(visibleTrackCount), key = { "group_${category}_$it" }, contentType = { "library_group" }) { name ->
-                            val count = groupedTracks[name]?.size ?: 0
+                        items(
+                            count = pagedGroups.itemCount,
+                            key = pagedGroups.itemKey { "group_${category}_${it.name}" },
+                            contentType = { "library_group" }
+                        ) { index ->
+                            pagedGroups[index]?.let { group ->
+                            val name = group.name
+                            val count = group.trackCount
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(SurfaceDark)
+                                    .background(Color.Transparent)
+                                    .border(1.dp, Hairline, RoundedCornerShape(14.dp))
                                     .clickable { selectedGroup = name }
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF293322)),
+                                    Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(AccentTint),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
@@ -1977,6 +2657,14 @@ private fun CollectionScreen(
                                     )
                                 }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+                            }
+                            }
+                        }
+                        if (pagedGroups.loadState.append is LoadState.Loading) {
+                            item(key = "group_append_loading") {
+                                Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                                }
                             }
                         }
                     } else if (category == "Músicas") {
@@ -1996,7 +2684,8 @@ private fun CollectionScreen(
                                     folder = entity.folder,
                                     duration = entity.duration,
                                     uri = Uri.parse(entity.uri),
-                                    albumId = entity.albumId
+                                    albumId = entity.albumId,
+                                    dateAdded = entity.dateAdded
                                 )
                                 CollectionTrackRow(
                                     track, favoriteIds, playlists,
@@ -2029,26 +2718,29 @@ private fun CollectionScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(selectedGroup ?: "", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                                         Text(
-                                            if (selectedGroupTracks.size == 1) "1 música" else "${selectedGroupTracks.size} músicas",
+                                            if (pagedGroupTracks.itemCount == 1) "1 música" else "${pagedGroupTracks.itemCount} músicas",
                                             color = Muted, fontSize = 11.sp
                                         )
                                     }
                                 }
                             }
                             items(
-                                selectedGroupTracks.take(visibleTrackCount),
-                                key = { "detail_${selectedGroup}_${it.id}" },
+                                count = pagedGroupTracks.itemCount,
+                                key = pagedGroupTracks.itemKey { "detail_${selectedGroup}_${it.id}" },
                                 contentType = { "track" }
-                            ) { track ->
+                            ) { index ->
+                                pagedGroupTracks[index]?.let { entity ->
+                                val track = entity.toMusicTrack()
                                 CollectionTrackRow(
                                     track, favoriteIds, playlists,
-                                    { selectedTrack -> onPlay(selectedTrack, selectedGroupTracks) },
+                                    { selectedTrack -> onPlay(selectedTrack, tracksOfGroup(selectedGroup)) },
                                     onToggleFavorite, onAddToPlaylist, onEditMetadata,
                                     track.id == currentTrackId, isPlaying,
                                     selectionMode = selectedTrackIds.isNotEmpty(),
                                     isSelected = track.id in selectedTrackIds,
                                     onToggleSelection = ::toggleTrackSelection
                                 )
+                                }
                             }
                         } else {
                             items(
@@ -2068,14 +2760,21 @@ private fun CollectionScreen(
                             }
                         }
                     }
-                    if (visibleTrackCount < itemCount) {
+                    if (category !in groupCategories && visibleTrackCount < itemCount) {
                         item(key = "load_more_indicator") {
                             Text(
-                                if (category in groupCategories && selectedGroup == null) "Carregando mais itens…"
-                                else "Carregando mais músicas…",
+                                "Carregando mais músicas…",
                                 color = Muted, fontSize = 11.sp,
                                 modifier = Modifier.fillMaxWidth().padding(12.dp)
                             )
+                        }
+                    }
+                    if (category in groupCategories && selectedGroup != null &&
+                        pagedGroupTracks.loadState.append is LoadState.Loading) {
+                        item(key = "group_detail_append_loading") {
+                            Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
                 }
@@ -2115,18 +2814,38 @@ private fun CollectionTrackRow(
     onToggleSelection: (MusicTrack) -> Unit = {}
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val deleteFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(context, "Arquivo excluído. A biblioteca será atualizada.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun deleteTrackFile() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val request = MediaStore.createDeleteRequest(context.contentResolver, listOf(track.uri))
+                deleteFileLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            }.onFailure {
+                Toast.makeText(context, "Não foi possível excluir este arquivo.", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val deleted = runCatching { context.contentResolver.delete(track.uri, null, null) > 0 }.getOrDefault(false)
+            Toast.makeText(context, if (deleted) "Arquivo excluído." else "Exclusão não permitida neste Android para este arquivo.", Toast.LENGTH_LONG).show()
+        }
+    }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(if (isSelected || isCurrentTrack) Color(0xFF293322) else SurfaceDark)
+            .background(if (isSelected || isCurrentTrack) AccentTint else Color.Transparent)
+            .border(1.dp, if (isSelected || isCurrentTrack) AccentBorder else Hairline, RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = { if (selectionMode) onToggleSelection(track) else onPlay(track) },
                 onLongClick = { onToggleSelection(track) }
             ).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote)
+        TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, maxDimension = 128)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Text("${track.artist} • ${track.album}", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -2143,6 +2862,9 @@ private fun CollectionTrackRow(
             "Reproduzir agora" to { onPlay(track) },
             "Editar metadados" to { onEditMetadata(track) },
             (if (track.id in favoriteIds) "Remover dos favoritos" else "Adicionar aos favoritos") to { onToggleFavorite(track) },
+            "Compartilhar" to { shareTrack(context, track) },
+            "Definir como toque" to { setTrackAsRingtone(context, track) },
+            "Excluir arquivo" to { deleteTrackFile() },
             "Adicionar à playlist" to { showAddDialog = true }
         ))
         if (showAddDialog) AlertDialog(
@@ -2355,7 +3077,8 @@ private fun ThinProgressSlider(
     position: Long,
     duration: Long,
     onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accent: Color = Accent
 ) {
     val safeDuration = duration.coerceAtLeast(1L)
     val progress = (position.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
@@ -2384,10 +3107,10 @@ private fun ThinProgressSlider(
         contentAlignment = Alignment.CenterStart
     ) {
         Box(Modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(Color(0xFF343A43)))
-        Box(Modifier.fillMaxWidth(progress).height(2.dp).clip(CircleShape).background(Accent))
+        Box(Modifier.fillMaxWidth(progress).height(2.dp).clip(CircleShape).background(accent))
         Box(
             Modifier.offset(x = (maxWidth * progress - 3.dp).coerceIn(0.dp, (maxWidth - 6.dp).coerceAtLeast(0.dp)))
-                .size(6.dp).clip(CircleShape).background(Accent)
+                .size(6.dp).clip(CircleShape).background(accent)
         )
     }
 }
@@ -2417,6 +3140,8 @@ private fun FullPlayerScreen(
     onToggleReplayGain: () -> Unit
 ) {
     val duration = track.duration.coerceAtLeast(1L)
+    val context = LocalContext.current
+    val coverAccent = rememberCoverAccent(track, 256)
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
             .background(Background).padding(horizontal = 24.dp, vertical = 18.dp),
@@ -2433,6 +3158,8 @@ private fun FullPlayerScreen(
             OverflowActionsMenu(
                 actions = listOf(
                     (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite,
+                    "Compartilhar" to { shareTrack(context, track) },
+                    "Definir como toque" to { setTrackAsRingtone(context, track) },
                     "Letras sincronizadas" to onOpenLyrics,
                     "Velocidade: ${playbackSpeed}x" to onCycleSpeed,
                     "Temporizador de desligamento" to onOpenSleepTimer,
@@ -2445,14 +3172,15 @@ private fun FullPlayerScreen(
         TrackArtwork(track, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(28.dp)), Icons.Rounded.Album)
         Spacer(Modifier.weight(0.7f))
         Column(Modifier.fillMaxWidth()) {
-            Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(24.dp))
         ThinProgressSlider(
             position = position,
             duration = duration,
-            onSeek = onSeek
+            onSeek = onSeek,
+            accent = coverAccent
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDuration(position), color = Muted, fontSize = 11.sp)
@@ -2466,9 +3194,9 @@ private fun FullPlayerScreen(
             IconButton(onClick = onPrevious) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White, modifier = Modifier.size(34.dp)) }
             IconButton(
                 onClick = onPlayPause,
-                modifier = Modifier.size(68.dp).clip(CircleShape).background(Accent)
+                modifier = Modifier.size(68.dp).clip(CircleShape).background(coverAccent)
             ) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproduzir ou pausar", tint = Color(0xFF10130B), modifier = Modifier.size(38.dp))
+                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproduzir ou pausar", tint = if (coverAccent.luminance() > 0.5f) Color(0xFF10130B) else Color.White, modifier = Modifier.size(38.dp))
             }
             IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "Próxima", tint = Color.White, modifier = Modifier.size(34.dp)) }
             IconButton(onClick = onCycleRepeat) {
@@ -2492,12 +3220,13 @@ private fun MiniPlayer(
     onNext: () -> Unit, onOpen: () -> Unit
 ) {
     val progress = (position.toFloat() / track.duration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-    Column(Modifier.fillMaxWidth().background(Color(0xFF202630)).clickable(onClick = onOpen)) {
+    val coverAccent = rememberCoverAccent(track, 128)
+    Column(Modifier.fillMaxWidth().background(Background).clickable(onClick = onOpen)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TrackArtwork(track, Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)), Icons.Rounded.MusicNote)
+            TrackArtwork(track, Modifier.size(38.dp).clip(RoundedCornerShape(7.dp)), Icons.Rounded.MusicNote, maxDimension = 128)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2516,7 +3245,7 @@ private fun MiniPlayer(
             )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF343A43))) {
-            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Accent))
+            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(coverAccent))
         }
     }
 }
