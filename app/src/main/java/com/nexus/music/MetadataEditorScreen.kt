@@ -33,11 +33,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,7 +58,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,17 +112,8 @@ fun MetadataEditorScreen(
     var busy by rememberSaveable { mutableStateOf(false) }
     var status by rememberSaveable { mutableStateOf("Escolha uma música da biblioteca para começar.") }
     var showLibraryPicker by remember { mutableStateOf(false) }
-    var showAiOrganizer by remember { mutableStateOf(false) }
     var libraryQuery by rememberSaveable { mutableStateOf("") }
     var pendingSaveAfterWriteGrant by remember { mutableStateOf(false) }
-    val secrets = remember { AcoustIdSecretsStore(context) }
-    var appKey by remember { mutableStateOf(secrets.read("client")) }
-    var userKey by remember { mutableStateOf(secrets.read("user")) }
-    var aiBaseUrl by remember { mutableStateOf(secrets.read("ai_base").ifBlank { "https://generativelanguage.googleapis.com/v1beta/openai" }) }
-    var aiModel by remember { mutableStateOf(secrets.read("ai_model").ifBlank { "gemini-3.8-flash" }) }
-    var aiApiKey by remember { mutableStateOf(secrets.read("ai_key")) }
-    var recognition by remember { mutableStateOf<MusicRecognitionSuggestion?>(null) }
-    var chosenFields by remember { mutableStateOf(setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -140,40 +128,6 @@ fun MetadataEditorScreen(
         }
     }
 
-    fun identifyMusic() {
-        val uri = selectedUri ?: return
-        if (appKey.isBlank()) { status = "Informe a chave de aplicação do AcoustID."; return }
-        busy = true
-        recognition = null
-        status = "Analisando o áudio..."
-        scope.launch {
-            runCatching { MusicRecognitionService.identify(context, uri, appKey.trim(), userKey.trim()) }
-                .onSuccess {
-                    recognition = it
-                    chosenFields = setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")
-                    status = "Música identificada. Confira os campos sugeridos."
-                }
-                .onFailure { status = "Falha na identificação: ${it.message ?: "erro desconhecido"}" }
-            busy = false
-        }
-    }
-
-    fun applyRecognition() {
-        val found = recognition ?: return
-        if ("title" in chosenFields && found.title.isNotBlank()) title = found.title
-        if ("artist" in chosenFields && found.artist.isNotBlank()) artist = found.artist
-        if ("album" in chosenFields && found.album.isNotBlank()) album = found.album
-        if ("year" in chosenFields && found.year.isNotBlank()) year = found.year
-        if ("genre" in chosenFields && found.genre.isNotBlank()) genre = found.genre
-        if ("albumArtist" in chosenFields && found.albumArtist.isNotBlank()) albumArtist = found.albumArtist
-        if ("composer" in chosenFields && found.composer.isNotBlank()) composer = found.composer
-        if ("track" in chosenFields && found.track.isNotBlank()) track = found.track
-        if ("trackTotal" in chosenFields && found.trackTotal.isNotBlank()) trackTotal = found.trackTotal
-        if ("cover" in chosenFields && found.cover != null) { cover = found.cover; coverChanged = true }
-        recognition = null
-        status = "Sugestões aplicadas. Revise e toque em Salvar metadados."
-    }
-
     fun suggestMetadata() {
         val searchTitle = title.trim()
         val searchArtist = artist.trim()
@@ -186,39 +140,7 @@ fun MetadataEditorScreen(
         status = "Buscando sugestões…"
         scope.launch {
             val applied = mutableListOf<String>()
-            var usedAi = false
-            if (aiApiKey.isNotBlank()) {
-                val tempTrack = MusicTrack(
-                    id = selectedTrack?.id ?: -1L,
-                    title = searchTitle,
-                    artist = searchArtist,
-                    album = album.trim(),
-                    year = year.toIntOrNull() ?: 0,
-                    genre = genre.trim(),
-                    folder = "",
-                    duration = 0,
-                    uri = selectedUri ?: return@launch,
-                    albumId = selectedTrack?.albumId ?: -1L,
-                    dateAdded = selectedTrack?.dateAdded ?: 0L
-                )
-                val aiProposed = runCatching {
-                    AiMetadataAnalyzer.analyze(
-                        baseUrl = aiBaseUrl,
-                        apiKey = aiApiKey.trim(),
-                        model = aiModel.trim().ifBlank { "gemini-3.8-flash" },
-                        tracks = listOf(tempTrack)
-                    )[tempTrack.id]
-                }.getOrNull()
-                if (aiProposed != null) {
-                    usedAi = true
-                    if (title.isBlank() && aiProposed.title.isNotBlank()) { title = aiProposed.title; applied += "título" }
-                    if ((artist.isBlank() || artist == "Artista desconhecido") && aiProposed.artist.isNotBlank()) { artist = aiProposed.artist; applied += "artista" }
-                    if ((album.isBlank() || album == "Álbum desconhecido") && aiProposed.album.isNotBlank()) { album = aiProposed.album; applied += "álbum" }
-                    if (year.isBlank() && aiProposed.year.isNotBlank()) { year = aiProposed.year; applied += "ano" }
-                    if (MetadataLookupService.isGenericGenre(genre) && aiProposed.genre.isNotBlank()) { genre = aiProposed.genre; applied += "gênero" }
-                }
-            }
-            if (!usedAi) {
+            run {
                 val suggestion = runCatching { MetadataLookupService.search(searchTitle, searchArtist).firstOrNull() }.getOrNull()
                 if (suggestion != null) {
                     if (title.isBlank() && suggestion.title.isNotBlank()) { title = suggestion.title; applied += "título" }
@@ -242,7 +164,6 @@ fun MetadataEditorScreen(
     fun loadUri(uri: Uri, knownTrack: MusicTrack? = null) {
         selectedUri = uri
         selectedTrack = knownTrack
-        recognition = null
         busy = true
         status = "Lendo arquivo..."
         scope.launch {
@@ -432,16 +353,6 @@ fun MetadataEditorScreen(
         status = "Arquivo fechado. Escolha outra música."
     }
 
-    if (showAiOrganizer) {
-        AiMetadataOrganizerScreen(
-            modifier = modifier,
-            tracks = libraryTracks,
-            onBack = { showAiOrganizer = false },
-            onApplied = onLibraryModified
-        )
-        return
-    }
-
     Column(
         modifier.fillMaxSize().background(Color(0xFF0B0D12))
             .verticalScroll(rememberScrollState())
@@ -463,9 +374,6 @@ fun MetadataEditorScreen(
             }
             TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Abrir arquivo do dispositivo")
-            }
-            TextButton(onClick = { showAiOrganizer = true }, enabled = !busy && libraryTracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Text("Organizar com IA (todas as faixas com problema)")
             }
             if (selectedUri != null) {
                 TextButton(onClick = { if (!busy) closeFile() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
@@ -512,66 +420,6 @@ fun MetadataEditorScreen(
                 }
                 Button(onClick = ::save, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Salvar metadados")
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("Sugestão automática (opcional)", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                Text("Sem chave, o botão Sugerir usa Deezer/iTunes e o gênero pelo artista (MusicBrainz). Se quiser usar IA, cadastre sua chave abaixo — ela fica salva só neste aparelho.", color = Color(0xFF9298A5), fontSize = 12.sp)
-                OutlinedTextField(value = aiBaseUrl, onValueChange = { aiBaseUrl = it; secrets.write("ai_base", it) }, label = { Text("URL base da API de IA") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = aiModel, onValueChange = { aiModel = it; secrets.write("ai_model", it) }, label = { Text("Modelo de IA") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = aiApiKey, onValueChange = { aiApiKey = it; secrets.write("ai_key", it) }, label = { Text("Chave de API de IA") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            }
-            Column(
-                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Identificação musical", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                Text("O áudio é analisado no aparelho; somente a impressão digital é consultada online.", color = Color(0xFF9298A5), fontSize = 12.sp)
-                OutlinedTextField(value = appKey, onValueChange = { appKey = it; secrets.write("client", it) },
-                    label = { Text("Chave de aplicação AcoustID") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = userKey, onValueChange = { userKey = it; secrets.write("user", it) },
-                    label = { Text("Chave pessoal AcoustID") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Text("A chave pessoal será obrigatória a partir de 01/01/2027.", color = Color(0xFF9298A5), fontSize = 11.sp)
-                Button(onClick = ::identifyMusic, enabled = !busy && appKey.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                    Text("Identificar e sugerir metadados")
-                }
-            }
-            recognition?.let { found ->
-                val fields = listOf(
-                    "title" to ("Título" to found.title), "artist" to ("Artista" to found.artist),
-                    "album" to ("Álbum" to found.album), "year" to ("Ano" to found.year),
-                    "genre" to ("Gênero" to found.genre), "albumArtist" to ("Artista do álbum" to found.albumArtist),
-                    "composer" to ("Compositor" to found.composer), "track" to ("Número da faixa" to found.track),
-                    "trackTotal" to ("Total de faixas" to found.trackTotal)
-                )
-                Column(Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Correspondência: ${(found.score * 100).toInt()}%", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                    fields.forEach { (key, pair) ->
-                        if (pair.second.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = key in chosenFields, onCheckedChange = { checked ->
-                                chosenFields = if (checked) chosenFields + key else chosenFields - key
-                            })
-                            Column(Modifier.weight(1f)) {
-                                Text(pair.first, color = Color(0xFF9298A5), fontSize = 11.sp)
-                                Text(pair.second, color = Color.White, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                    if (found.cover != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = "cover" in chosenFields, onCheckedChange = { checked ->
-                            chosenFields = if (checked) chosenFields + "cover" else chosenFields - "cover"
-                        })
-                        Text("Aplicar capa encontrada", color = Color.White, fontSize = 13.sp)
-                    }
-                    Button(onClick = ::applyRecognition, enabled = chosenFields.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                        Text("Aplicar campos selecionados")
-                    }
                 }
             }
         }
@@ -712,320 +560,3 @@ private fun writeField(tag: Tag, key: FieldKey, value: String) {
     if (value.isNotBlank()) tag.setField(key, value.trim())
 }
 
-private data class AiCorrection(
-    val id: String,
-    val trackId: Long,
-    val trackTitle: String,
-    val trackArtist: String,
-    val field: String,
-    val current: String,
-    val proposed: String
-)
-
-private val TITLE_SUFFIX_PATTERN = Regex("(?i)\\s*[\\(\\[][^\\])]*(official|oficial|clipe|video|vídeo|audio|áudio|lyrics|legendado|legendas?)[^\\])]*[\\)\\]]\\s*$")
-private val TITLE_PREFIX_PATTERN = Regex("^\\s*\\d{1,3}\\s*[-_.]\\s*")
-private val WHITESPACE_PATTERN = Regex("\\s+")
-
-private fun cleanTrackTitle(raw: String): String {
-    var cleaned = raw.replace('_', ' ')
-    cleaned = cleaned.replace(TITLE_SUFFIX_PATTERN, "")
-    cleaned = cleaned.replace(TITLE_PREFIX_PATTERN, "")
-    cleaned = cleaned.replace(WHITESPACE_PATTERN, " ").trim()
-    return cleaned
-}
-
-private fun aiFieldLabel(field: String): String = when (field) {
-    "title" -> "Título"
-    "artist" -> "Artista"
-    "album" -> "Álbum"
-    "genre" -> "Gênero"
-    "year" -> "Ano"
-    else -> field
-}
-
-/**
- * Batch AI organizer, deliberately separate from the Deezer/iTunes lookup:
- * only the configured LLM analyzes the problematic tracks (in batches),
- * corrections land in a review list, and applying writes tags through the
- * same consent + temp-copy flow as the single-track editor. Nothing runs
- * in the background — everything happens on button taps.
- */
-@Composable
-private fun AiMetadataOrganizerScreen(
-    modifier: Modifier = Modifier,
-    tracks: List<MusicTrack>,
-    onBack: () -> Unit,
-    onApplied: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val secrets = remember { AcoustIdSecretsStore(context) }
-    var aiBaseUrl by remember { mutableStateOf(secrets.read("ai_base").ifBlank { "https://generativelanguage.googleapis.com/v1beta/openai" }) }
-    var aiModel by remember { mutableStateOf(secrets.read("ai_model").ifBlank { "gemini-3.8-flash" }) }
-    var aiApiKey by remember { mutableStateOf(secrets.read("ai_key")) }
-    var corrections by remember { mutableStateOf<List<AiCorrection>>(emptyList()) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var analyzing by remember { mutableStateOf(false) }
-    var applying by remember { mutableStateOf(false) }
-    var cancelRequested by remember { mutableStateOf(false) }
-    var pendingApplyAfterWriteGrant by remember { mutableStateOf(false) }
-    var progressText by remember { mutableStateOf("") }
-    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
-
-    fun analyzeAllWithAi() {
-        if (aiApiKey.isBlank()) {
-            progressText = "Informe sua chave de API de IA acima."
-            Toast.makeText(context, "Informe sua chave de API de IA.", Toast.LENGTH_LONG).show()
-            return
-        }
-        val variantTrackIds = tracks.groupBy { MetadataLookupService.normalizeName(it.artist) }.values
-            .flatMap { group ->
-                val forms = group.groupingBy { it.artist }.eachCount().keys
-                if (forms.size > 1) group.map { it.id } else emptyList()
-            }
-            .toSet()
-        val targets = tracks.filter { track ->
-            track.artist.isBlank() || track.artist == "Artista desconhecido" ||
-                track.album.isBlank() || track.album == "Álbum desconhecido" ||
-                track.year == 0 || MetadataLookupService.isGenericGenre(track.genre) ||
-                cleanTrackTitle(track.title) != track.title || track.id in variantTrackIds
-        }
-        if (targets.isEmpty()) {
-            progressText = "Nenhuma faixa com problema encontrada para a IA analisar."
-            return
-        }
-        analyzing = true
-        cancelRequested = false
-        corrections = emptyList()
-        selectedIds = emptySet()
-        progressText = "IA analisando ${targets.size} faixas…"
-        scope.launch {
-            val additions = mutableListOf<AiCorrection>()
-            val knownIds = mutableSetOf<String>()
-            var failedBatches = 0
-            var firstError: String? = null
-            var analyzedCount = 0
-            for (batch in targets.chunked(40)) {
-                if (cancelRequested) break
-                progressText = "IA analisando $analyzedCount/${targets.size}…"
-                val batchResult = runCatching {
-                    AiMetadataAnalyzer.analyze(
-                        baseUrl = aiBaseUrl,
-                        apiKey = aiApiKey.trim(),
-                        model = aiModel.trim().ifBlank { "gemini-3.8-flash" },
-                        tracks = batch
-                    )
-                }
-                batchResult.onSuccess { proposals ->
-                    batch.forEach { track ->
-                        val proposed = proposals[track.id] ?: return@forEach
-                        fun propose(field: String, current: String, value: String) {
-                            if (value.isBlank() || value == current) return
-                            val id = "${track.id}:$field"
-                            if (id in knownIds) return
-                            knownIds += id
-                            additions += AiCorrection(id, track.id, track.title, track.artist, field, current, value)
-                        }
-                        propose("genre", track.genre, proposed.genre)
-                        propose("artist", track.artist, proposed.artist)
-                        propose("album", track.album, proposed.album)
-                        propose("title", track.title, proposed.title)
-                        propose("year", if (track.year > 0) track.year.toString() else "", proposed.year)
-                    }
-                    corrections = corrections + additions.takeLast(additions.size - (corrections.size))
-                    selectedIds = corrections.map { it.id }.toSet()
-                }.onFailure { error ->
-                    failedBatches++
-                    if (firstError == null) firstError = error.message
-                    if (error.message?.contains("401") == true || error.message?.contains("403") == true) {
-                        cancelRequested = true
-                    }
-                }
-                analyzedCount += batch.size
-                kotlinx.coroutines.delay(600L)
-            }
-            analyzing = false
-            progressText = (if (cancelRequested) "Análise cancelada. " else "Análise concluída: ") +
-                "${additions.size} sugestões da IA" +
-                if (failedBatches > 0) " • $failedBatches lote(s) falharam${firstError?.let { " (ex.: $it)" } ?: ""}." else "."
-        }
-    }
-
-    fun queryDataPath(uri: Uri): String? = runCatching {
-        context.contentResolver.query(uri, arrayOf(android.provider.MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
-            if (cursor.moveToNext()) cursor.getString(0) else null
-        }
-    }.getOrNull()
-
-    fun doApplySelected() {
-        val selected = corrections.filter { it.id in selectedIds }
-        if (selected.isEmpty()) return
-        applying = true
-        cancelRequested = false
-        progressText = "Aplicando correções…"
-        scope.launch {
-            val byTrack = selected.groupBy { it.trackId }
-            var done = 0
-            var failures = 0
-            var firstFailureMessage: String? = null
-            val appliedCorrectionIds = mutableSetOf<String>()
-            val appliedPaths = mutableListOf<String>()
-            for ((trackId, correctionsForTrack) in byTrack) {
-                if (cancelRequested) break
-                val track = tracksById[trackId]
-                if (track == null) {
-                    done++
-                    continue
-                }
-                progressText = "Aplicando $done/${byTrack.size}: ${track.title}"
-                val failureMessage = withContext(Dispatchers.IO) {
-                    val result = runCatching {
-                        val temp = copyToCache(context, track.uri)
-                        try {
-                            val audio = AudioFileIO.read(temp)
-                            val tag = audio.tagOrCreateAndSetDefault
-                            correctionsForTrack.forEach { correction ->
-                                when (correction.field) {
-                                    "title" -> writeField(tag, FieldKey.TITLE, correction.proposed)
-                                    "artist" -> writeField(tag, FieldKey.ARTIST, correction.proposed)
-                                    "album" -> writeField(tag, FieldKey.ALBUM, correction.proposed)
-                                    "genre" -> writeField(tag, FieldKey.GENRE, correction.proposed)
-                                    "year" -> writeField(tag, FieldKey.YEAR, correction.proposed)
-                                }
-                            }
-                            audio.commit()
-                            val output = context.contentResolver.openOutputStream(track.uri, "wt")
-                                ?: error("O provedor do arquivo não permite gravação.")
-                            output.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
-                        } finally { temp.delete() }
-                    }
-                    if (result.isSuccess) null else result.exceptionOrNull()?.message
-                }
-                if (failureMessage == null) {
-                    appliedCorrectionIds += correctionsForTrack.map { it.id }
-                    queryDataPath(track.uri)?.let { appliedPaths += it }
-                } else {
-                    failures++
-                    if (firstFailureMessage == null) firstFailureMessage = failureMessage
-                }
-                done++
-            }
-            applying = false
-            corrections = corrections.filter { it.id !in appliedCorrectionIds }
-            selectedIds = selectedIds - appliedCorrectionIds
-            val failureDetail = firstFailureMessage?.let { " (ex.: $it)" } ?: ""
-            progressText = "Concluído: ${appliedCorrectionIds.size} correções aplicadas" +
-                if (failures > 0) " • $failures faixas falharam$failureDetail." else "."
-            if (failures > 0) {
-                Toast.makeText(context, "$failures faixas falharam (formato ou permissão).", Toast.LENGTH_LONG).show()
-            }
-            if (appliedPaths.isNotEmpty()) {
-                MediaScannerConnection.scanFile(context, appliedPaths.toTypedArray(), null) { _, _ -> onApplied() }
-            }
-        }
-    }
-
-    val organizerWriteRequestLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (pendingApplyAfterWriteGrant) {
-            pendingApplyAfterWriteGrant = false
-            if (result.resultCode == Activity.RESULT_OK) {
-                doApplySelected()
-            } else {
-                progressText = "Permissão de escrita cancelada. Nada foi alterado."
-            }
-        }
-    }
-
-    fun applySelected() {
-        val selected = corrections.filter { it.id in selectedIds }
-        if (selected.isEmpty()) return
-        val mediaUris = selected.mapNotNull { tracksById[it.trackId]?.uri }
-            .filter { it.toString().startsWith("content://media/") }
-            .distinct()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mediaUris.isNotEmpty()) {
-            val requested = runCatching {
-                val request = MediaStore.createWriteRequest(context.contentResolver, mediaUris)
-                pendingApplyAfterWriteGrant = true
-                organizerWriteRequestLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
-                true
-            }.getOrDefault(false)
-            if (!requested) {
-                progressText = "Não foi possível solicitar permissão de escrita."
-            }
-        } else {
-            doApplySelected()
-        }
-    }
-
-    Column(
-        modifier.fillMaxSize().background(Color(0xFF0B0D12))
-            .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Voltar ao editor", tint = Color.White) }
-            Column(Modifier.weight(1f)) {
-                Text("Organizar com IA", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Text("A IA analisa todas as faixas com problema e sugere as correções — sem Deezer/iTunes neste fluxo", color = Color(0xFF9298A5), fontSize = 12.sp)
-            }
-        }
-        Column(
-            Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(16.dp)).padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(value = aiBaseUrl, onValueChange = { aiBaseUrl = it; secrets.write("ai_base", it) }, label = { Text("URL base da API") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = aiModel, onValueChange = { aiModel = it; secrets.write("ai_model", it) }, label = { Text("Modelo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = aiApiKey, onValueChange = { aiApiKey = it; secrets.write("ai_key", it) }, label = { Text("Chave de API") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            Button(onClick = ::analyzeAllWithAi, enabled = !analyzing && !applying && aiApiKey.isNotBlank() && tracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Text("Analisar todas com IA")
-            }
-            if (aiApiKey.isBlank()) {
-                Text("Cole sua chave para liberar a análise com IA. Ela fica salva só neste aparelho.", color = Color(0xFF9298A5), fontSize = 11.sp)
-            }
-        }
-        if (analyzing || applying) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CircularProgressIndicator(modifier = Modifier.height(22.dp), color = Color(0xFFB6F36B))
-                Text(progressText, color = Color(0xFF9298A5), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { cancelRequested = true }) { Text("Cancelar") }
-            }
-        } else if (progressText.isNotBlank()) {
-            Text(progressText, color = Color(0xFF9298A5), fontSize = 12.sp)
-        }
-        if (corrections.isEmpty()) {
-            Text(
-                if (tracks.isEmpty()) "Sua biblioteca ainda está carregando…"
-                else "Toque em “Analisar todas com IA” para a IA estudar as faixas com problema (gênero genérico/vazio, artista/álbum desconhecido, ano faltando, títulos sujos e grafias diferentes do mesmo artista) e montar a lista de correções para você revisar.",
-                color = Color(0xFF9298A5), fontSize = 13.sp
-            )
-        } else {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "ai_header") {
-                    Text("Sugerido por IA (${corrections.size})", color = Color(0xFFB6F36B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-                items(corrections, key = { it.id }) { correction ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF171A22))
-                            .clickable {
-                                selectedIds = if (correction.id in selectedIds) selectedIds - correction.id else selectedIds + correction.id
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = correction.id in selectedIds, onCheckedChange = { checked ->
-                            selectedIds = if (checked) selectedIds + correction.id else selectedIds - correction.id
-                        })
-                        Column(Modifier.weight(1f)) {
-                            val currentLabel = correction.current.ifBlank { "(vazio)" }
-                            Text("${correction.trackTitle} — ${correction.trackArtist}", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${aiFieldLabel(correction.field)}: \"$currentLabel\" → \"${correction.proposed}\"", color = Color(0xFF9298A5), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-            Button(onClick = ::applySelected, enabled = !analyzing && !applying && selectedIds.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Text("Aplicar selecionados (${selectedIds.size})")
-            }
-        }
-    }
-}

@@ -55,7 +55,6 @@ dependencies {
     implementation("androidx.paging:paging-compose:3.3.2")
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("net.jthink:jaudiotagger:3.0.1")
-    implementation("com.github.cy745:fpcalc:1.2")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
