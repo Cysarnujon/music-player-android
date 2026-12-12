@@ -483,6 +483,29 @@ private fun NexusMusicApp() {
         }
     }
 
+    // Recover the playing session when the UI was recreated but the playback
+    // service kept playing (activity destroyed under memory pressure while the
+    // process is kept for the media session): the reconnected controller still
+    // holds the timeline, while currentTrack/queueTracks (plain remember) were
+    // lost. Rebuild them from the timeline ids so mini/full player come back.
+    LaunchedEffect(player, tracks) {
+        val controller = player ?: return@LaunchedEffect
+        if (currentTrack != null || tracks.isEmpty() || controller.mediaItemCount == 0) return@LaunchedEffect
+        val tracksById = tracks.associateBy { it.id }
+        val recoveredQueue = (0 until controller.mediaItemCount)
+            .mapNotNull { index -> controller.getMediaItemAt(index).mediaId.toLongOrNull()?.let { tracksById[it] } }
+        val currentMediaId = controller.currentMediaItem?.mediaId ?: return@LaunchedEffect
+        val recoveredIndex = recoveredQueue.indexOfFirst { it.id.toString() == currentMediaId }
+        if (recoveredIndex < 0) return@LaunchedEffect
+        queueTracks = recoveredQueue
+        // Best available original order after recreation (the played timeline window).
+        originalQueueTracks = recoveredQueue
+        queueIndex = recoveredIndex
+        currentTrack = recoveredQueue[recoveredIndex]
+        playbackPosition = controller.currentPosition.coerceAtLeast(0L)
+        isPlaying = controller.isPlaying
+    }
+
     LaunchedEffect(player, showFullPlayer) {
         // The mini-player does not display a position. Avoid waking and
         // recomposing the whole navigation tree while browsing other screens.
