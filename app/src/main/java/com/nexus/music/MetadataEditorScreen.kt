@@ -282,9 +282,7 @@ fun MetadataEditorScreen(
                             }
                         }
                         audio.commit()
-                        val output = context.contentResolver.openOutputStream(uri, "wt")
-                            ?: error("O provedor do arquivo não permite gravação.")
-                        output.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
+                        writeTempBackToUri(context, uri, temp)
                     } finally { temp.delete() }
                 }
             }
@@ -496,6 +494,31 @@ private fun displayName(context: Context, uri: Uri): String? {
     return context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
     }
+}
+
+private fun writeTempBackToUri(context: Context, uri: Uri, temp: File) {
+    // Writing back to a MediaStore URI rejects "wt" (truncate) on some builds
+    // even after the write-consent grant. Try "wt" first; fall back to "w"
+    // (write from offset 0) and then explicitly truncate any leftover tail.
+    var lastError: Exception? = null
+    for (mode in listOf("wt", "w")) {
+        try {
+            val output = context.contentResolver.openOutputStream(uri, mode)
+                ?: throw IllegalStateException("O provedor do arquivo não permite gravação.")
+            output.use { out -> temp.inputStream().use { it.copyTo(out) } }
+            if (mode == "w") {
+                runCatching {
+                    context.contentResolver.openFileDescriptor(uri, "w")?.use { pfd ->
+                        pfd.fileChannel.truncate(temp.length())
+                    }
+                }
+            }
+            return
+        } catch (e: Exception) {
+            lastError = e
+        }
+    }
+    throw lastError ?: IllegalStateException("O provedor do arquivo não permite gravação.")
 }
 
 private fun copyToCache(context: Context, uri: Uri): File {
