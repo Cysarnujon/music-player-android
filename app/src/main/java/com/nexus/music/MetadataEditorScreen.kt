@@ -645,11 +645,15 @@ private fun correctionFieldLabel(field: String): String = when (field) {
     else -> field
 }
 
+private val TITLE_SUFFIX_PATTERN = Regex("(?i)\\s*[\\(\\[][^\\])]*(official|oficial|clipe|video|vídeo|audio|áudio|lyrics|legendado|legendas?)[^\\])]*[\\)\\]]\\s*$")
+private val TITLE_PREFIX_PATTERN = Regex("^\\s*\\d{1,3}\\s*[-_.]\\s*")
+private val WHITESPACE_PATTERN = Regex("\\s+")
+
 private fun cleanTrackTitle(raw: String): String {
     var cleaned = raw.replace('_', ' ')
-    cleaned = cleaned.replace(Regex("(?i)\\s*[\\(\\[][^\\])]*(official|oficial|clipe|video|vídeo|audio|áudio|lyrics|legendado|legendas?)[^\\])]*[\\)\\]]\\s*$"), "")
-    cleaned = cleaned.replace(Regex("^\\s*\\d{1,3}\\s*[-_.]\\s*"), "")
-    cleaned = cleaned.replace(Regex("\\s+"), " ").trim()
+    cleaned = cleaned.replace(TITLE_SUFFIX_PATTERN, "")
+    cleaned = cleaned.replace(TITLE_PREFIX_PATTERN, "")
+    cleaned = cleaned.replace(WHITESPACE_PATTERN, " ").trim()
     return cleaned
 }
 
@@ -771,15 +775,29 @@ private fun MetadataOrganizerScreen(
                 existingIds += id
                 additions += MetadataCorrection(id, track.id, track.title, track.artist, field, current, proposed, group)
             }
+            // Publish additions incrementally so the preview grows live (and a
+            // cancel keeps whatever was already found and shown).
+            var publishedCount = 0
+            fun publishAdditions() {
+                if (additions.size > publishedCount) {
+                    val newOnes = additions.subList(publishedCount, additions.size).toList()
+                    suggestions = suggestions + newOnes
+                    selectedIds = selectedIds + newOnes.map { it.id }
+                    publishedCount = additions.size
+                }
+            }
             // Phase A: recognized genre for EVERY distinct artist in the
             // library, most frequent first (curated instant; MusicBrainz
             // throttled, cached per artist for the whole run).
+            val genericArtistKeys = tracks
+                .filter { MetadataLookupService.isGenericGenre(it.genre) }
+                .mapTo(HashSet()) { MetadataLookupService.normalizeName(it.artist) }
             val genreByArtist = mutableMapOf<String, String?>()
             var musicBrainzCalls = 0
             suspend fun resolveGenre(artistName: String): String? {
                 val key = MetadataLookupService.normalizeName(artistName)
                 if (genreByArtist.containsKey(key)) return genreByArtist[key]
-                val genre = MetadataLookupService.curatedArtistGenres[key] ?: run {
+                val genre = MetadataLookupService.curatedArtistGenres[key] ?: if (key !in genericArtistKeys) null else run {
                     if (musicBrainzCalls > 0) kotlinx.coroutines.delay(1100L)
                     musicBrainzCalls++
                     runCatching { MetadataLookupService.musicBrainzArtistGenre(artistName) }.getOrNull()
@@ -799,6 +817,7 @@ private fun MetadataOrganizerScreen(
                         .filter { MetadataLookupService.normalizeName(it.genre) != MetadataLookupService.normalizeName(genre) }
                         .forEach { track -> propose(track, "genre", track.genre, genre, true, "Gênero por artista") }
                 }
+                publishAdditions()
             }
             // Phase B: fill empty artist/album/year fields from catalog search.
             if (!cancelRequested) {
@@ -810,16 +829,16 @@ private fun MetadataOrganizerScreen(
                 targets.forEachIndexed { index, track ->
                     if (cancelRequested) return@forEachIndexed
                     progressText = "Buscando online ${index + 1}/${targets.size}: ${track.title}"
-                    val suggestion = runCatching { MetadataLookupService.search(track.title, track.artist).firstOrNull() }.getOrNull()
+                    val suggestion = runCatching { MetadataLookupService.search(track.title, track.artist, includeItunesFallback = false).firstOrNull() }.getOrNull()
                     if (suggestion != null) {
                         propose(track, "artist", track.artist, suggestion.artist, track.artist.isBlank() || track.artist == "Artista desconhecido")
                         propose(track, "album", track.album, suggestion.album, track.album.isBlank() || track.album == "Álbum desconhecido")
                         propose(track, "year", track.year.toString(), suggestion.year, track.year == 0)
                     }
+                    publishAdditions()
                 }
             }
-            suggestions = suggestions + additions
-            selectedIds = selectedIds + additions.map { it.id }
+            publishAdditions()
             analyzing = false
             progressText = if (cancelRequested) "Busca cancelada. ${additions.size} sugestões encontradas até aqui."
             else "Busca online concluída: ${additions.size} sugestões novas."

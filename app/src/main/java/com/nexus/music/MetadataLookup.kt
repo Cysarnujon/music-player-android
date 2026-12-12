@@ -28,23 +28,31 @@ data class MetadataSuggestion(
  * picks a candidate and the editor fields are filled for review before saving.
  */
 object MetadataLookupService {
-    suspend fun search(title: String, artist: String): List<MetadataSuggestion> =
+    // Process-lifetime caches: batch organizer runs reuse the same artists
+    // and albums across many tracks, so each is resolved only once.
+    private val artistGenreCache = mutableMapOf<String, String?>()
+    private val albumDetailsCache = mutableMapOf<Long, Pair<String, String>>()
+    suspend fun search(title: String, artist: String, includeItunesFallback: Boolean = true): List<MetadataSuggestion> =
         withContext(Dispatchers.IO) {
             val results = mutableListOf<MetadataSuggestion>()
             runCatching { results += searchDeezer(title, artist) }
-            runCatching { results += searchItunes(title, artist) }
+            if (includeItunesFallback) runCatching { results += searchItunes(title, artist) }
             // Catalog genres are broad ("Brazilian Music", "Brazilian", "Latin").
             // When the suggested genre is generic/blank, recognize the style
             // from the artist instead: curated Brazilian overrides first, then
             // the artist's own MusicBrainz genres.
-            val genreByArtist = mutableMapOf<String, String?>()
             var musicBrainzCalls = 0
-            fun genreForArtist(artistName: String): String? =
-                genreByArtist.getOrPut(normalizeName(artistName)) {
+            fun genreForArtist(artistName: String): String? {
+                val key = normalizeName(artistName)
+                if (artistGenreCache.containsKey(key)) return artistGenreCache[key]
+                val genre = run {
                     if (musicBrainzCalls > 0) Thread.sleep(1100L)
                     musicBrainzCalls++
                     runCatching { musicBrainzArtistGenre(artistName) }.getOrNull()
                 }
+                artistGenreCache[key] = genre
+                return genre
+            }
             val enriched = results.map { suggestion ->
                 // Curated artist knowledge always wins; MusicBrainz only
                 // replaces broad/generic catalog genres.
@@ -178,12 +186,11 @@ object MetadataLookupService {
         val query = URLEncoder.encode("$artist $title".trim(), "UTF-8")
         val json = JSONObject(getText("https://api.deezer.com/search?q=$query&limit=3&order=RANKING"))
         val data = json.optJSONArray("data") ?: return emptyList()
-        val albumDetails = mutableMapOf<Long, Pair<String, String>>()
         return (0 until data.length()).mapNotNull { index ->
             val item = data.optJSONObject(index) ?: return@mapNotNull null
             val album = item.optJSONObject("album") ?: return@mapNotNull null
             val albumId = album.optLong("id")
-            val (year, genre) = albumDetails.getOrPut(albumId) {
+            val (year, genre) = albumDetailsCache.getOrPut(albumId) {
                 runCatching {
                     val details = JSONObject(getText("https://api.deezer.com/album/$albumId"))
                     val releaseYear = details.optString("release_date").take(4)
