@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 72452e69832eb8c17b3e71bc14a0f80ed0eaa507 (branch feat/fase2-performance; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48967294455 — SUCCESS (branch feat/fase2-performance, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a) e 48967294455 (Fase 2b).
+- Último SHA observado: 84c2681bec5ebf8032d187a4304990b90dee3942 (branch feat/design-minimalista; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48968922707 — SUCCESS (branch feat/design-minimalista, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b) e 48968922707 (design).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -56,5 +56,15 @@ Branch `feat/fase2-performance` (empilhada sobre a Fase 1; a branch contém os c
 
 Pendente de propósito — busca FTS: exige bump de versão do Room com migração (tabela virtual + triggers + rebuild). Sem aparelho/emulador para validar a migração sobre um banco real de ~12 mil faixas, o risco de crash na atualização é alto; implementar somente com teste de migração em aparelho antes do merge. A busca atual (LIKE paginado no Room) permanece.
 
+## Design — refino minimalista de linhas finas (aguarda aparelho)
+
+Branch `feat/design-minimalista` (empilhada sobre a Fase 2), somente visual, sem mudança de comportamento ou de organização das telas:
+
+- Cards e linhas das telas principais (Início, Biblioteca, Playlists, Fila, grupos) trocam o fundo preenchido `SurfaceDark` por transparente com borda fina de 1dp (`Hairline`); dados e lógica das Fases 1–2 intactos.
+- Fundos sólidos verde-escuros (`0xFF293322`) viram `AccentTint` (~8% do accent); faixa atual/selecionada usa `AccentBorder` (~30%) na borda. Menu lateral e barra de navegação ficam planos sobre o fundo, com hairline separando o mini-player.
+- Capas sem arte: fundo neutro com contorno fino e ícone em `Muted` (antes accent). Buscas com contêiner transparente e bordas hairline/accent suaves. Títulos principais de Bold para SemiBold, títulos de faixa para Medium, indicador de carregamento da Home com 2dp.
+- Validação CI: run 48968922707 com sucesso (a primeira tentativa, run 48968781761, falhou por falta do import `Modifier.border`, corrigido em `84c2681`).
+- Fora do escopo desta rodada (decisão registrada do usuário): telas secundárias (Letras, Estatísticas, Equalizador, Backup, Servidores, Downloads) mantêm o visual anterior.
+
 ## Próxima ação
-Validar no aparelho real: tocar no meio da biblioteca e avançar além da borda da janela da fila (incluir repetir tudo/um, próxima/anterior nas bordas e crossfade), grupos de todas as categorias, sincronização incremental (adicionar/remover arquivos com o app fechado) e playlists. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
+Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental) e o novo visual de linhas finas nas telas principais — conferir contraste das hairlines e do accent suave, inclusive sob luz forte. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
