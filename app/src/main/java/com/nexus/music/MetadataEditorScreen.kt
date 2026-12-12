@@ -118,8 +118,8 @@ fun MetadataEditorScreen(
     val secrets = remember { AcoustIdSecretsStore(context) }
     var appKey by remember { mutableStateOf(secrets.read("client")) }
     var userKey by remember { mutableStateOf(secrets.read("user")) }
-    var aiBaseUrl by remember { mutableStateOf(secrets.read("ai_base").ifBlank { "https://api.openai.com/v1" }) }
-    var aiModel by remember { mutableStateOf(secrets.read("ai_model").ifBlank { "gpt-4o-mini" }) }
+    var aiBaseUrl by remember { mutableStateOf(secrets.read("ai_base").ifBlank { "https://generativelanguage.googleapis.com/v1beta/openai" }) }
+    var aiModel by remember { mutableStateOf(secrets.read("ai_model").ifBlank { "gemini-3.8-flash" }) }
     var aiApiKey by remember { mutableStateOf(secrets.read("ai_key")) }
     var recognition by remember { mutableStateOf<MusicRecognitionSuggestion?>(null) }
     var chosenFields by remember { mutableStateOf(setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")) }
@@ -202,7 +202,7 @@ fun MetadataEditorScreen(
                     AiMetadataAnalyzer.analyze(
                         baseUrl = aiBaseUrl,
                         apiKey = aiApiKey.trim(),
-                        model = aiModel.trim().ifBlank { "gpt-4o-mini" },
+                        model = aiModel.trim().ifBlank { "gemini-3.8-flash" },
                         tracks = listOf(tempTrack)
                     )[tempTrack.id]
                 }.getOrNull()
