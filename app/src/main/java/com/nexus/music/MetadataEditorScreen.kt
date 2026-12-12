@@ -441,7 +441,7 @@ fun MetadataEditorScreen(
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text("${suggestion.title} — ${suggestion.artist}", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${suggestion.source} • ${suggestion.album} • ${suggestion.year}".trim('•', ' '), color = Color(0xFF9298A5), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(suggestion.source, suggestion.album, suggestion.year, suggestion.genre).filter { it.isNotBlank() }.joinToString(" • "), color = Color(0xFF9298A5), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (suggestion.durationSeconds > 0) {
                             Text("%d:%02d".format(suggestion.durationSeconds / 60, suggestion.durationSeconds % 60), color = Color(0xFF9298A5), fontSize = 11.sp)

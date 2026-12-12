@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
 
 data class MetadataSuggestion(
     val source: String,
@@ -32,11 +33,137 @@ object MetadataLookupService {
             val results = mutableListOf<MetadataSuggestion>()
             runCatching { results += searchDeezer(title, artist) }
             runCatching { results += searchItunes(title, artist) }
-            results.map { suggestion ->
+            // Catalog genres are broad ("Brazilian Music", "Brazilian", "Latin").
+            // When the suggested genre is generic/blank, recognize the style
+            // from the artist instead: curated Brazilian overrides first, then
+            // the artist's own MusicBrainz genres.
+            val genreByArtist = mutableMapOf<String, String?>()
+            var musicBrainzCalls = 0
+            fun genreForArtist(artistName: String): String? =
+                genreByArtist.getOrPut(normalizeName(artistName)) {
+                    curatedArtistGenres[normalizeName(artistName)] ?: run {
+                        if (musicBrainzCalls > 0) Thread.sleep(1100L)
+                        musicBrainzCalls++
+                        runCatching { musicBrainzArtistGenre(artistName) }.getOrNull()
+                    }
+                }
+            val enriched = results.map { suggestion ->
+                if (suggestion.genre.isBlank() || normalizeName(suggestion.genre) in genericGenreTags) {
+                    val artistGenre = genreForArtist(suggestion.artist)
+                    if (artistGenre != null) suggestion.copy(genre = artistGenre) else suggestion
+                } else {
+                    suggestion
+                }
+            }
+            enriched.map { suggestion ->
                 val bitmap = suggestion.coverUrl.takeIf { it.isNotBlank() }?.let { downloadCover(it) }
                 suggestion.copy(cover = bitmap)
             }
         }
+
+    private fun normalizeName(value: String): String =
+        Normalizer.normalize(value.lowercase().trim(), Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+            .replace(Regex("\\s+"), " ")
+
+    private val genericGenreTags = setOf(
+        "brazilian music", "brazilian", "brazil", "latin", "latin music",
+        "world", "world music", "popular", "music of brazil"
+    )
+
+    private val curatedArtistGenres = mapOf(
+        "gusttavo lima" to "Sertanejo",
+        "henrique e juliano" to "Sertanejo",
+        "marilia mendonca" to "Sertanejo",
+        "maiara e maraisa" to "Sertanejo",
+        "ze neto e cristiano" to "Sertanejo",
+        "jorge e mateus" to "Sertanejo",
+        "fernando e sorocaba" to "Sertanejo",
+        "cristiano araujo" to "Sertanejo",
+        "hugo e guilherme" to "Sertanejo",
+        "wesley safadao" to "Forró",
+        "xand aviao" to "Forró",
+        "avioes do forro" to "Forró",
+        "joao gomes" to "Piseiro",
+        "tarcisio do acordeon" to "Piseiro",
+        "chico buarque" to "MPB",
+        "gilberto gil" to "MPB",
+        "caetano veloso" to "MPB",
+        "milton nascimento" to "MPB",
+        "ivan lins" to "MPB",
+        "tom jobim" to "Bossa Nova",
+        "joao gilberto" to "Bossa Nova",
+        "zeca pagodinho" to "Samba",
+        "martinho da vila" to "Samba",
+        "beth carvalho" to "Samba",
+        "alcione" to "Samba",
+        "thiaguinho" to "Pagode",
+        "ferrugem" to "Pagode",
+        "sorriso maroto" to "Pagode",
+        "ivete sangalo" to "Axé",
+        "bell marques" to "Axé",
+        "emicida" to "Rap",
+        "djonga" to "Rap",
+        "racionais mcs" to "Rap",
+        "matue" to "Trap",
+        "orochi" to "Trap",
+        "veigh" to "Trap",
+        "luisa sonza" to "Pop",
+        "iza" to "Pop",
+        "pablo vittar" to "Pop",
+        "titas" to "Rock brasileiro",
+        "paralamas do sucesso" to "Rock brasileiro",
+        "skank" to "Rock brasileiro",
+        "legiao urbana" to "Rock brasileiro",
+        "aline barros" to "Gospel",
+        "fernanda brum" to "Gospel",
+        "alok" to "Eletrônica",
+        "vintage culture" to "Eletrônica"
+    )
+
+    private val genreTagLabels = mapOf(
+        "sertanejo" to "Sertanejo",
+        "sertanejo universitario" to "Sertanejo",
+        "forro" to "Forró",
+        "piseiro" to "Piseiro",
+        "pagode" to "Pagode",
+        "samba" to "Samba",
+        "mpb" to "MPB",
+        "bossa nova" to "Bossa Nova",
+        "axe" to "Axé",
+        "funk carioca" to "Funk",
+        "brazilian funk" to "Funk",
+        "funk" to "Funk",
+        "brazilian hip hop" to "Rap",
+        "hip hop" to "Hip Hop",
+        "rap" to "Rap",
+        "trap" to "Trap",
+        "gospel" to "Gospel",
+        "christian" to "Gospel",
+        "electronic" to "Eletrônica",
+        "electronica" to "Eletrônica",
+        "rock brasileiro" to "Rock brasileiro",
+        "indie" to "Indie",
+        "pop" to "Pop",
+        "romantic" to "Romântico"
+    )
+
+    private fun musicBrainzArtistGenre(artist: String): String? {
+        val query = URLEncoder.encode("artist:\"$artist\"", "UTF-8")
+        val json = JSONObject(getText("https://musicbrainz.org/ws/2/artist/?query=$query&fmt=json&limit=1"))
+        val artists = json.optJSONArray("artists") ?: return null
+        val first = artists.optJSONObject(0) ?: return null
+        if (first.optInt("score", 0) < 85) return null
+        val genres = first.optJSONArray("genres") ?: return null
+        for (index in 0 until genres.length()) {
+            val name = genres.optJSONObject(index)?.optString("name")?.trim().orEmpty()
+            if (name.isBlank()) continue
+            val normalized = normalizeName(name)
+            if (normalized in genericGenreTags) continue
+            return genreTagLabels[normalized] ?: name.replaceFirstChar { it.uppercase() }
+        }
+        return null
+    }
 
     private fun searchDeezer(title: String, artist: String): List<MetadataSuggestion> {
         val query = URLEncoder.encode("$artist $title".trim(), "UTF-8")
@@ -92,7 +219,7 @@ object MetadataLookupService {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("User-Agent", "NexusMusic/1.0")
+            setRequestProperty("User-Agent", "NexusMusic/1.0 (+https://github.com/Cysarnujon/music-player-android)")
         }
         try {
             if (connection.responseCode !in 200..299) return@runCatching null
@@ -106,7 +233,7 @@ object MetadataLookupService {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("User-Agent", "NexusMusic/1.0")
+            setRequestProperty("User-Agent", "NexusMusic/1.0 (+https://github.com/Cysarnujon/music-player-android)")
         }
         try {
             check(connection.responseCode in 200..299) { "HTTP ${connection.responseCode}" }
