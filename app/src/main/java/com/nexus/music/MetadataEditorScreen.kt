@@ -879,8 +879,9 @@ private fun MetadataOrganizerScreen(
                                 selectedIds = if (checked) selectedIds + correction.id else selectedIds - correction.id
                             })
                             Column(Modifier.weight(1f)) {
+                                val currentLabel = correction.current.ifBlank { "(vazio)" }
                                 Text("${correction.trackTitle} — ${correction.trackArtist}", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${correctionFieldLabel(correction.field)}: \"${correction.current.ifBlank { "(vazio)" }\" → \"${correction.proposed}\"", color = Color(0xFF9298A5), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${correctionFieldLabel(correction.field)}: \"$currentLabel\" → \"${correction.proposed}\"", color = Color(0xFF9298A5), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
