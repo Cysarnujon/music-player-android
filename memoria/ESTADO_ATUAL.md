@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: d047601c1dc17cf8a0fe14afd7d56e83700077d5 (branch fix/restaurar-sessao; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48972481349 — SUCCESS (branch fix/restaurar-sessao, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca) e 48972481349 (restauração de sessão).
+- Último SHA observado: 9f523d6f61dd163c32d17a62120b0f314e881af3 (branch fix/crash-inicializacao; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48973832042 — SUCCESS (branch fix/crash-inicializacao, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração de sessão — APK fechou ao abrir no aparelho) e 48973832042 (blindagem da restauração).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -86,7 +86,7 @@ Branch `fix/restaurar-sessao` (empilhada sobre o fix de navegação), somente `M
 - Se a activity é destruída mas o processo/serviço de mídia segue vivo (ex.: pressão de memória, "não manter atividades"), a timeline do `MediaController` reconectado permanece intacta, mas `currentTrack`/`queueTracks` (memória comum) eram perdidos — o app reabria sem mini-player mesmo tocando.
 - Correção: com biblioteca carregada, timeline não vazia e nenhuma faixa selecionada nesta UI, reconstrói faixa atual, fila, índice, posição e tocando a partir dos `mediaId`s da timeline. Se o usuário já escolheu uma faixa, nada é sobrescrito.
 - Limites honestos: a fila recuperada é a janela da timeline (±250 faixas da Fase 2), usada também como ordem original de fallback; se o processo inteiro morre, o serviço morre junto e não há o que recuperar.
-- Validação CI: run 48972481349 com sucesso.
+- Validação CI: run 48972481349 com sucesso, **mas o APK do run #194 fechou ao abrir no aparelho (Android 16, instalação limpa)**. Bisecção pelos runs: #188 (Fase 1), #190 (Fase 2) e #193 (design+navegação) abrem; o #194 difere do #193 apenas pelo efeito de recuperação. Correção na branch `fix/crash-inicializacao`: efeito chaveado em `tracks.isNotEmpty()` (sem a lista de 12 mil como chave) e leituras do controller dentro de `runCatching` — a recuperação é best-effort e nunca derruba a abertura. CI: run 48973832042 (run #195) com sucesso; aguarda reteste no aparelho. Se ainda fechar, próximo passo é logcat via USB para o stack trace exato.
 
 ## Próxima ação
 Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home e restauração da sessão de reprodução. Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
