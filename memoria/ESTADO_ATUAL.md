@@ -2,9 +2,9 @@
 
 - Repositório: Cysarnujon/music-player-android
 - Branch principal: main
-- Último SHA observado: 73a3baa6deea71d488239135b10b5b0395d48ac2 (branch feat/editor-corrigir-falhas; main em 939f71c)
-- Último CI validado: Build Nexus Music APK, run 48989505998 — SUCCESS (branch feat/editor-corrigir-falhas, workflow disparado manualmente)
-- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1), 48985411269 (Editor biblioteca+Deezer/iTunes), 48988123123 (gênero por artista) e 48989505998 (correções do Editor).
+- Último SHA observado: de794c73c6a938818dfcd76c670062cea7790faf (branch feat/home-mista; main em 939f71c)
+- Último CI validado: Build Nexus Music APK, run 48991113231 — SUCCESS (branch feat/home-mista, workflow disparado manualmente)
+- Evidência: testes unitários (`testDebugUnitTest`) e `assembleDebug` passaram nos runs 48703933657 (Fase 1), 48966828981 (Fase 2a), 48967294455 (Fase 2b), 48968922707 (design), 48971614045 (navegação/busca), 48972481349 (restauração — APK fechou ao abrir), 48973832042 (blindagem — também fechou), 48974605850 (efeito removido), 48978549808 (listSaver), 48981581084 (Premium-1), 48985411269 (Editor biblioteca+Deezer/iTunes), 48988123123 (gênero por artista), 48989505998 (correções do Editor) e 48991113231 (Home mista).
 - Atualização: 2026-12-12
 
 ## Objetivo
@@ -111,6 +111,20 @@ Branch `feat/editor-biblioteca-metadados` (empilhada sobre o Premium-1):
 - Validação CI: run 48985411269 com sucesso na primeira tentativa.
 - **Gênero reconhecido pelo artista** (branch `feat/genero-por-artista`, a pedido do usuário após ver “Brazilian Music” num teste): quando o gênero da sugestão é genérico ou vazio, o `MetadataLookupService` resolve o estilo do artista — primeiro um mapa curado de artistas brasileiros conhecidos (Gusttavo Lima → Sertanejo, Wesley Safadão → Forró, Chico Buarque → MPB, Matuê → Trap etc., chave normalizada sem acentos), depois os gêneros do artista no MusicBrainz (score ≥ 85, tags genéricas puladas, tags EN mapeadas para rótulos PT-BR, throttle de 1s entre chamadas por cortesia à API). Gênero específico de catálogo não é sobrescrito. O card da sugestão agora exibe o gênero para conferência antes de aplicar. CI: run 48988123123 com sucesso; aguarda teste no aparelho (ex.: faixa do Gusttavo Lima deve sugerir “Sertanejo”).
 - **Correções após teste no aparelho** (branch `feat/editor-corrigir-falhas`): (1) o gênero continuava genérico porque a detecção de “genérico” só tinha termos em inglês — o iTunes `country=BR` devolve “Música brasileira”, que escapava; agora a detecção cobre variantes em PT (substring “brasileir”/“brazil”/“latina”) e o mapa curado sempre vence para o artista; (2) faixas escolhidas da biblioteca “nem abriam”: formatos que o Jaudiotagger não lê (AAC puro, WMA, sem extensão etc.) falhavam em silêncio com o erro só no fim da tela rolável — agora a extensão do temp vem do nome real (minúscula) com fallback por MIME, falhas de leitura/salvamento mostram toast, o status é espelhado no topo do Editor e, quando a faixa vem da biblioteca, o Editor abre pré-preenchido com os metadados da biblioteca avisando que salvar pode falhar naquele formato. CI: run 48989505998 com sucesso; aguarda reteste.
+
+## Home mista Spotify+YouTube (só biblioteca local) (aguarda aparelho)
+
+Branch `feat/home-mista` (empilhada sobre as correções do Editor), somente `MainActivity.kt`, a pedido do usuário:
+
+- Cabeçalho com saudação por horário (Bom dia/tarde/noite) e contagem formatada da biblioteca; busca atual preservada logo abaixo.
+- Chips estilo Spotify/YouTube (Tudo volta ao topo; Recentes/Mais tocadas/Últimas adições abrem as playlists inteligentes; Artistas/Álbuns vão à Biblioteca).
+- **Escolhas rápidas** (grade 2 colunas estilo YouTube): Favoritas, Mais tocadas, Tocadas recentemente, Últimas adições e Mix do dia tocável.
+- **Ouvir de novo**: carrossel horizontal do histórico com tempo relativo (“agora”, “há 2 h”, “há 1 dia”) e Ver tudo para a inteligente de recentes.
+- **Seus artistas**: círculos com a capa do primeiro álbum; ordem por plays no histórico com fallback para frequência na biblioteca; toque abre o detalhe do artista.
+- **Feito para você**: Mix do dia (semente pela data, muda todo dia) e Não ouvidas há tempo (biblioteca fora do histórico), ambos tocáveis com fila própria.
+- **Suas playlists**: carrossel com capa da primeira faixa (ou ícone) e Ver tudo para a aba Playlists.
+- Cards “SUA COLEÇÃO” e “TOCANDO AGORA” mantidos no fim da página. Tudo derivado localmente (histórico/biblioteca/favoritos) — nenhuma fonte online nova.
+- Validação CI: run 48991113231 com sucesso na primeira tentativa; aguarda teste visual no aparelho.
 
 ## Próxima ação
 Validar no aparelho real: desempenho (janela da fila, grupos, sincronização incremental), o visual de linhas finas e a navegação — busca da Home fecha ao escolher e abre a lista escolhida, Início/mini-player a partir de telas laterais, voltar das abas, repetição dos cards da Home, restauração da sessão de reprodução e recursos Premium-1 (playlists inteligentes, cor da capa, compartilhar/toque/excluir). Depois, auditar NM-002/NM-003; FTS somente com teste de migração em aparelho.
