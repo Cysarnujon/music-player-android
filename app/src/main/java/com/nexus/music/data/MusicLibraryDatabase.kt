@@ -132,6 +132,36 @@ interface MusicTrackDao {
     @Query("SELECT CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
     suspend fun searchYearGroups(query: String): List<MusicGroupCount>
 
+    @Query("SELECT CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    fun albumGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+
+    @Query("SELECT CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    fun artistGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+
+    @Query("SELECT CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    fun genreGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+
+    @Query("SELECT CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY MAX(year) DESC")
+    fun yearGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+
+    @Query("SELECT CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    fun folderGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) = :group ORDER BY title COLLATE NOCASE ASC")
+    fun albumTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END) = :group ORDER BY title COLLATE NOCASE ASC")
+    fun artistTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END) = :group ORDER BY title COLLATE NOCASE ASC")
+    fun genreTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END) = :group ORDER BY title COLLATE NOCASE ASC")
+    fun yearTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END) = :group ORDER BY title COLLATE NOCASE ASC")
+    fun folderTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(tracks: List<MusicTrackEntity>)
 

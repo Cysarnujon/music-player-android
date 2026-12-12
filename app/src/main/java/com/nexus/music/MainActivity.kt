@@ -1714,6 +1714,38 @@ private fun CollectionScreen(
         if (requestedCategory == "Gêneros") onLoadGenres()
     }
     val groupCategories = listOf("Álbuns", "Artistas", "Gêneros", "Ano", "Pastas")
+    // Group lists and the tracks inside a group come from SQL paging, like the
+    // "Músicas" list already did, instead of grouping/filtering the library in memory.
+    val pagedGroupsFlow = remember(category, musicDao) {
+        Pager(
+            config = PagingConfig(pageSize = 50, initialLoadSize = 50, prefetchDistance = 15, enablePlaceholders = false)
+        ) {
+            when (category) {
+                "Artistas" -> musicDao.artistGroupsPagingSource()
+                "Gêneros" -> musicDao.genreGroupsPagingSource()
+                "Ano" -> musicDao.yearGroupsPagingSource()
+                "Pastas" -> musicDao.folderGroupsPagingSource()
+                // "Álbuns"; also the unused placeholder while on "Músicas".
+                else -> musicDao.albumGroupsPagingSource()
+            }
+        }.flow
+    }
+    val pagedGroups = pagedGroupsFlow.collectAsLazyPagingItems()
+    val pagedGroupTracksFlow = remember(category, selectedGroup, musicDao) {
+        Pager(
+            config = PagingConfig(pageSize = 50, initialLoadSize = 50, prefetchDistance = 15, enablePlaceholders = false)
+        ) {
+            when (category) {
+                "Álbuns" -> musicDao.albumTracksPagingSource(selectedGroup ?: "")
+                "Artistas" -> musicDao.artistTracksPagingSource(selectedGroup ?: "")
+                "Gêneros" -> musicDao.genreTracksPagingSource(selectedGroup ?: "")
+                "Ano" -> musicDao.yearTracksPagingSource(selectedGroup ?: "")
+                "Pastas" -> musicDao.folderTracksPagingSource(selectedGroup ?: "")
+                else -> musicDao.pagingSource()
+            }
+        }.flow
+    }
+    val pagedGroupTracks = pagedGroupTracksFlow.collectAsLazyPagingItems()
     var visibleTrackCount by remember(category, searchQuery, selectedGroup) { mutableIntStateOf(100) }
     val libraryListState = rememberLazyListState()
 
@@ -1749,22 +1781,6 @@ private fun CollectionScreen(
         }
     }
 
-    var groupedTracks by remember { mutableStateOf<Map<String, List<MusicTrack>>>(emptyMap()) }
-    LaunchedEffect(category, filteredTracks) {
-        groupedTracks = withContext(Dispatchers.Default) {
-            when (category) {
-                "Álbuns" -> filteredTracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.toSortedMap()
-                "Artistas" -> filteredTracks.groupBy { it.artist.ifBlank { "Artista desconhecido" } }.toSortedMap()
-                "Gêneros" -> filteredTracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.toSortedMap()
-                "Ano" -> filteredTracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }
-                    .toSortedMap(compareByDescending { it.toIntOrNull() ?: Int.MIN_VALUE })
-                "Pastas" -> filteredTracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.toSortedMap()
-                else -> emptyMap()
-            }
-        }
-    }
-
-    val groupNames = groupedTracks.keys.toList()
     val isUnifiedSearch = debouncedSearchQuery.isNotBlank()
     // Search groups come from SQL GROUP BY counts on the Room index, instead of
     // grouping the whole in-memory library on each debounced query.
@@ -1778,13 +1794,15 @@ private fun CollectionScreen(
                 musicDao.searchYearGroups(query).map { Triple("Ano", it.name, it.trackCount) }
         }
     }
-    // Search narrows group tiles; opening one shows every track in that group.
-    val selectedGroupTracks = remember(tracks, category, selectedGroup) {
-        val group = selectedGroup
-        if (group == null) emptyList() else tracks.filter { track ->
+    // Tap-time source for playing from a group detail screen. The detail list
+    // itself is SQL-paged; this runs once per tap, not per recomposition.
+    // (Artist matching is now exact, consistent with the paged detail query.)
+    fun tracksOfGroup(group: String?): List<MusicTrack> {
+        if (group == null) return emptyList()
+        return tracks.filter { track ->
             when (category) {
                 "Álbuns" -> track.album.ifBlank { "Álbum desconhecido" } == group
-                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" }.contains(group, ignoreCase = true)
+                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" } == group
                 "Gêneros" -> track.genre.ifBlank { "Gênero não informado" } == group
                 "Ano" -> (if (track.year > 0) track.year.toString() else "Ano não informado") == group
                 "Pastas" -> track.folder.ifBlank { "Pasta desconhecida" } == group
@@ -1793,13 +1811,15 @@ private fun CollectionScreen(
         }
     }
     val itemCount = when {
-        category in groupCategories && selectedGroup == null -> groupNames.size
-        category in groupCategories -> selectedGroupTracks.size
+        category in groupCategories && selectedGroup == null -> pagedGroups.itemCount
+        category in groupCategories -> pagedGroupTracks.itemCount
         else -> displayTracks.size
     }
 
     LaunchedEffect(libraryListState, visibleTrackCount, itemCount, category) {
-        if (category == "Músicas") return@LaunchedEffect
+        // Group lists/details are SQL-paged now; manual windowing remains only
+        // as a fallback for non-group categories.
+        if (category == "Músicas" || category in groupCategories) return@LaunchedEffect
         snapshotFlow { libraryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { lastVisibleIndex ->
                 if (lastVisibleIndex >= visibleTrackCount - 20 && visibleTrackCount < itemCount) {
@@ -1912,6 +1932,18 @@ private fun CollectionScreen(
                 color = Muted, fontSize = 13.sp
             )
             (category == "Músicas" || isUnifiedSearch) && pagedMusic.loadState.refresh is LoadState.Loading -> {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            !isUnifiedSearch && category in groupCategories && selectedGroup == null &&
+                pagedGroups.loadState.refresh is LoadState.Loading -> {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            !isUnifiedSearch && category in groupCategories && selectedGroup != null &&
+                pagedGroupTracks.loadState.refresh is LoadState.Loading -> {
                 Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Accent)
                 }
@@ -2041,8 +2073,14 @@ private fun CollectionScreen(
                             }
                         }
                     } else if (category in groupCategories && selectedGroup == null) {
-                        items(groupNames.take(visibleTrackCount), key = { "group_${category}_$it" }, contentType = { "library_group" }) { name ->
-                            val count = groupedTracks[name]?.size ?: 0
+                        items(
+                            count = pagedGroups.itemCount,
+                            key = pagedGroups.itemKey { "group_${category}_${it.name}" },
+                            contentType = { "library_group" }
+                        ) { index ->
+                            pagedGroups[index]?.let { group ->
+                            val name = group.name
+                            val count = group.trackCount
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
@@ -2065,6 +2103,14 @@ private fun CollectionScreen(
                                     )
                                 }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+                            }
+                            }
+                        }
+                        if (pagedGroups.loadState.append is LoadState.Loading) {
+                            item(key = "group_append_loading") {
+                                Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                                }
                             }
                         }
                     } else if (category == "Músicas") {
@@ -2117,26 +2163,29 @@ private fun CollectionScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(selectedGroup ?: "", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                                         Text(
-                                            if (selectedGroupTracks.size == 1) "1 música" else "${selectedGroupTracks.size} músicas",
+                                            if (pagedGroupTracks.itemCount == 1) "1 música" else "${pagedGroupTracks.itemCount} músicas",
                                             color = Muted, fontSize = 11.sp
                                         )
                                     }
                                 }
                             }
                             items(
-                                selectedGroupTracks.take(visibleTrackCount),
-                                key = { "detail_${selectedGroup}_${it.id}" },
+                                count = pagedGroupTracks.itemCount,
+                                key = pagedGroupTracks.itemKey { "detail_${selectedGroup}_${it.id}" },
                                 contentType = { "track" }
-                            ) { track ->
+                            ) { index ->
+                                pagedGroupTracks[index]?.let { entity ->
+                                val track = entity.toMusicTrack()
                                 CollectionTrackRow(
                                     track, favoriteIds, playlists,
-                                    { selectedTrack -> onPlay(selectedTrack, selectedGroupTracks) },
+                                    { selectedTrack -> onPlay(selectedTrack, tracksOfGroup(selectedGroup)) },
                                     onToggleFavorite, onAddToPlaylist, onEditMetadata,
                                     track.id == currentTrackId, isPlaying,
                                     selectionMode = selectedTrackIds.isNotEmpty(),
                                     isSelected = track.id in selectedTrackIds,
                                     onToggleSelection = ::toggleTrackSelection
                                 )
+                                }
                             }
                         } else {
                             items(
@@ -2156,14 +2205,21 @@ private fun CollectionScreen(
                             }
                         }
                     }
-                    if (visibleTrackCount < itemCount) {
+                    if (category !in groupCategories && visibleTrackCount < itemCount) {
                         item(key = "load_more_indicator") {
                             Text(
-                                if (category in groupCategories && selectedGroup == null) "Carregando mais itens…"
-                                else "Carregando mais músicas…",
+                                "Carregando mais músicas…",
                                 color = Muted, fontSize = 11.sp,
                                 modifier = Modifier.fillMaxWidth().padding(12.dp)
                             )
+                        }
+                    }
+                    if (category in groupCategories && selectedGroup != null &&
+                        pagedGroupTracks.loadState.append is LoadState.Loading) {
+                        item(key = "group_detail_append_loading") {
+                            Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
                 }
