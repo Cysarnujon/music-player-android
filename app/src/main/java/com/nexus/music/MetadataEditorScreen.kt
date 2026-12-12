@@ -699,12 +699,13 @@ private fun MetadataOrganizerScreen(
         scope.launch {
             val found = withContext(Dispatchers.Default) {
                 val corrections = mutableListOf<MetadataCorrection>()
-                // Genre recognized by artist (curated map here; MusicBrainz runs
-                // in the online phase for the remaining generic genres).
+                // Genre recognized by artist for ALL tracks (curated map here;
+                // MusicBrainz runs in the online phase for the remaining
+                // artists). Propose whenever the recognized genre differs.
                 tracks.forEach { track ->
-                    if (MetadataLookupService.isGenericGenre(track.genre)) {
-                        MetadataLookupService.curatedArtistGenres[MetadataLookupService.normalizeName(track.artist)]
-                            ?.let { addCorrection(corrections, track, "genre", track.genre, it, "Gênero por artista") }
+                    val recognized = MetadataLookupService.curatedArtistGenres[MetadataLookupService.normalizeName(track.artist)]
+                    if (recognized != null && MetadataLookupService.normalizeName(recognized) != MetadataLookupService.normalizeName(track.genre)) {
+                        addCorrection(corrections, track, "genre", track.genre, recognized, "Gênero por artista")
                     }
                 }
                 // Artist name variants -> most frequent form wins.
@@ -746,13 +747,8 @@ private fun MetadataOrganizerScreen(
     }
 
     fun fetchOnline() {
-        val targets = tracks.filter { track ->
-            track.artist.isBlank() || track.artist == "Artista desconhecido" ||
-                track.album.isBlank() || track.album == "Álbum desconhecido" ||
-                track.year == 0 || MetadataLookupService.isGenericGenre(track.genre)
-        }
-        if (targets.isEmpty()) {
-            progressText = "Nenhuma faixa com campos vazios ou gênero genérico."
+        if (tracks.isEmpty()) {
+            progressText = "Sua biblioteca ainda está carregando…"
             return
         }
         analyzing = true
@@ -761,6 +757,17 @@ private fun MetadataOrganizerScreen(
         scope.launch {
             val existingIds = suggestions.mapTo(HashSet()) { it.id }
             val additions = mutableListOf<MetadataCorrection>()
+            fun propose(track: MusicTrack, field: String, current: String, proposed: String, applies: Boolean, group: String = "Completar dados online") {
+                if (!applies) return
+                val id = "${track.id}:$field"
+                if (id in existingIds) return
+                if (proposed.isBlank() || proposed == current) return
+                existingIds += id
+                additions += MetadataCorrection(id, track.id, track.title, track.artist, field, current, proposed, group)
+            }
+            // Phase A: recognized genre for EVERY distinct artist in the
+            // library, most frequent first (curated instant; MusicBrainz
+            // throttled, cached per artist for the whole run).
             val genreByArtist = mutableMapOf<String, String?>()
             var musicBrainzCalls = 0
             suspend fun resolveGenre(artistName: String): String? {
@@ -774,27 +781,35 @@ private fun MetadataOrganizerScreen(
                 genreByArtist[key] = genre
                 return genre
             }
-            fun propose(track: MusicTrack, field: String, current: String, proposed: String, applies: Boolean) {
-                if (!applies) return
-                val id = "${track.id}:$field"
-                if (id in existingIds) return
-                if (proposed.isBlank() || proposed == current) return
-                existingIds += id
-                additions += MetadataCorrection(id, track.id, track.title, track.artist, field, current, proposed, "Completar dados online")
+            val artistCounts = tracks.groupingBy { it.artist }.eachCount()
+                .entries.filter { it.key.isNotBlank() && it.key != "Artista desconhecido" }
+                .sortedByDescending { it.value }
+            for ((index, countedArtist) in artistCounts.withIndex()) {
+                if (cancelRequested) break
+                progressText = "Gênero por artista ${index + 1}/${artistCounts.size}: ${countedArtist.key}"
+                val genre = resolveGenre(countedArtist.key)
+                if (genre != null) {
+                    tracks.filter { it.artist == countedArtist.key }
+                        .filter { MetadataLookupService.normalizeName(it.genre) != MetadataLookupService.normalizeName(genre) }
+                        .forEach { track -> propose(track, "genre", track.genre, genre, true, "Gênero por artista") }
+                }
             }
-            targets.forEachIndexed { index, track ->
-                if (cancelRequested) return@forEachIndexed
-                progressText = "Buscando online ${index + 1}/${targets.size}: ${track.title}"
-                val suggestion = runCatching { MetadataLookupService.search(track.title, track.artist).firstOrNull() }.getOrNull()
-                if (suggestion != null) {
-                    propose(track, "artist", track.artist, suggestion.artist, track.artist.isBlank() || track.artist == "Artista desconhecido")
-                    propose(track, "album", track.album, suggestion.album, track.album.isBlank() || track.album == "Álbum desconhecido")
-                    propose(track, "year", track.year.toString(), suggestion.year, track.year == 0)
-                    if (MetadataLookupService.isGenericGenre(track.genre)) {
-                        resolveGenre(suggestion.artist)?.let { propose(track, "genre", track.genre, it, true) }
+            // Phase B: fill empty artist/album/year fields from catalog search.
+            if (!cancelRequested) {
+                val targets = tracks.filter { track ->
+                    track.artist.isBlank() || track.artist == "Artista desconhecido" ||
+                        track.album.isBlank() || track.album == "Álbum desconhecido" ||
+                        track.year == 0
+                }
+                targets.forEachIndexed { index, track ->
+                    if (cancelRequested) return@forEachIndexed
+                    progressText = "Buscando online ${index + 1}/${targets.size}: ${track.title}"
+                    val suggestion = runCatching { MetadataLookupService.search(track.title, track.artist).firstOrNull() }.getOrNull()
+                    if (suggestion != null) {
+                        propose(track, "artist", track.artist, suggestion.artist, track.artist.isBlank() || track.artist == "Artista desconhecido")
+                        propose(track, "album", track.album, suggestion.album, track.album.isBlank() || track.album == "Álbum desconhecido")
+                        propose(track, "year", track.year.toString(), suggestion.year, track.year == 0)
                     }
-                } else if (MetadataLookupService.isGenericGenre(track.genre)) {
-                    resolveGenre(track.artist)?.let { propose(track, "genre", track.genre, it, true) }
                 }
             }
             suggestions = suggestions + additions
@@ -821,6 +836,7 @@ private fun MetadataOrganizerScreen(
             val byTrack = selected.groupBy { it.trackId }
             var done = 0
             var failures = 0
+            var firstFailureMessage: String? = null
             val appliedCorrectionIds = mutableSetOf<String>()
             val appliedPaths = mutableListOf<String>()
             for ((trackId, correctionsForTrack) in byTrack) {
@@ -831,8 +847,8 @@ private fun MetadataOrganizerScreen(
                     continue
                 }
                 progressText = "Aplicando $done/${byTrack.size}: ${track.title}"
-                val success = withContext(Dispatchers.IO) {
-                    runCatching {
+                val failureMessage = withContext(Dispatchers.IO) {
+                    val result = runCatching {
                         val temp = copyToCache(context, track.uri)
                         try {
                             val audio = AudioFileIO.read(temp)
@@ -851,21 +867,24 @@ private fun MetadataOrganizerScreen(
                                 ?: error("O provedor do arquivo não permite gravação.")
                             output.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
                         } finally { temp.delete() }
-                    }.isSuccess
+                    }
+                    if (result.isSuccess) null else result.exceptionOrNull()?.message
                 }
-                if (success) {
+                if (failureMessage == null) {
                     appliedCorrectionIds += correctionsForTrack.map { it.id }
                     queryDataPath(track.uri)?.let { appliedPaths += it }
                 } else {
                     failures++
+                    if (firstFailureMessage == null) firstFailureMessage = failureMessage
                 }
                 done++
             }
             applying = false
             suggestions = suggestions.filter { it.id !in appliedCorrectionIds }
             selectedIds = selectedIds - appliedCorrectionIds
+            val failureDetail = firstFailureMessage?.let { " (ex.: $it)" } ?: ""
             progressText = "Concluído: ${appliedCorrectionIds.size} correções aplicadas" +
-                if (failures > 0) " • $failures faixas falharam (formato não suportado)." else "."
+                if (failures > 0) " • $failures faixas falharam$failureDetail." else "."
             if (failures > 0) {
                 Toast.makeText(context, "$failures faixas falharam (formato ou permissão).", Toast.LENGTH_LONG).show()
             }
@@ -1006,23 +1025,51 @@ private fun displayName(context: Context, uri: Uri): String? {
 }
 
 private fun copyToCache(context: Context, uri: Uri): File {
-    // Jaudiotagger detects the format from the file extension: always using
-    // ".mp3" made FLAC/M4A/OGG edits fail to parse. Use the real extension.
-    val extension = displayName(context, uri)?.substringAfterLast('.', "")?.lowercase()
-        ?.takeIf { it.matches(Regex("[a-z0-9]{2,5}")) }
-        ?: when (context.contentResolver.getType(uri)) {
-            "audio/flac", "audio/x-flac" -> "flac"
-            "audio/mp4", "audio/x-m4a" -> "m4a"
-            "audio/ogg" -> "ogg"
-            "audio/opus" -> "opus"
-            "audio/wav", "audio/x-wav" -> "wav"
-            else -> "mp3"
+    // Jaudiotagger detects the format from the file extension, but downloads
+    // often lie about it (Opus/M4A audio saved as ".mp3"). Sniff the real
+    // container from the first bytes first; fall back to name, then MIME.
+    val input = context.contentResolver.openInputStream(uri)?.buffered()
+        ?: error("Não foi possível abrir o arquivo selecionado.")
+    input.use { buffered ->
+        val header = ByteArray(16)
+        buffered.mark(16)
+        var read = 0
+        while (read < header.size) {
+            val count = buffered.read(header, read, header.size - read)
+            if (count == -1) break
+            read += count
         }
-    val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        temp.outputStream().use { output -> input.copyTo(output) }
-    } ?: error("Não foi possível abrir o arquivo selecionado.")
-    return temp
+        buffered.reset()
+        val extension = sniffAudioExtension(header)
+            ?: displayName(context, uri)?.substringAfterLast('.', "")?.lowercase()
+                ?.takeIf { it.matches(Regex("[a-z0-9]{2,5}")) }
+            ?: when (context.contentResolver.getType(uri)) {
+                "audio/flac", "audio/x-flac" -> "flac"
+                "audio/mp4", "audio/x-m4a" -> "m4a"
+                "audio/ogg" -> "ogg"
+                "audio/opus" -> "opus"
+                "audio/wav", "audio/x-wav" -> "wav"
+                else -> "mp3"
+            }
+        val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
+        temp.outputStream().use { output -> buffered.copyTo(output) }
+        return temp
+    }
+}
+
+private fun sniffAudioExtension(header: ByteArray): String? {
+    fun ascii(offset: Int, length: Int): String =
+        if (header.size >= offset + length) String(header, offset, length, Charsets.US_ASCII) else ""
+    return when {
+        ascii(0, 3) == "ID3" -> "mp3"
+        header.size >= 2 && (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xE0) == 0xE0 -> "mp3"
+        ascii(0, 4) == "OggS" -> "ogg"
+        ascii(0, 4) == "fLaC" -> "flac"
+        ascii(4, 4) == "ftyp" -> "m4a"
+        ascii(0, 4) == "RIFF" -> "wav"
+        ascii(0, 4) == "FORM" -> "aif"
+        else -> null
+    }
 }
 
 private fun resizeCover(source: Bitmap): Bitmap {
