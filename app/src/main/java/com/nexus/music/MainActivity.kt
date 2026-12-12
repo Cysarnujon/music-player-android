@@ -254,7 +254,7 @@ private fun NexusMusicApp() {
     var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
-    var trackToEditUri by remember { mutableStateOf<Uri?>(null) }
+    var trackToEdit by remember { mutableStateOf<MusicTrack?>(null) }
     var historyEntries by remember { mutableStateOf(emptyList<PlaybackHistoryEntry>()) }
     LaunchedEffect(Unit) {
         historyEntries = withContext(Dispatchers.IO) { PlaybackHistoryStore.entries(context) }
@@ -1004,7 +1004,7 @@ private fun NexusMusicApp() {
                     onPlay = { track -> playTrack(track, queueTracks) },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; sideDestination = null; navigateToTab("Editor") },
+                    onEditMetadata = { track -> trackToEdit = track; sideDestination = null; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
                 )
@@ -1060,7 +1060,7 @@ private fun NexusMusicApp() {
                     onCollectionRequestConsumed = { collectionRequest = null },
                     onToggleFavorite = ::toggleFavorite,
                     onAddToPlaylist = ::addToPlaylist,
-                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
+                    onEditMetadata = { track -> trackToEdit = track; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
                 )
@@ -1075,15 +1075,16 @@ private fun NexusMusicApp() {
                     onRemoveFromPlaylist = ::removeFromPlaylist,
                     onImportM3u = { importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/plain")) },
                     onExportM3u = { name -> pendingM3uExportName = name; exportM3uLauncher.launch("$name.m3u") },
-                    onEditMetadata = { track -> trackToEditUri = track.uri; navigateToTab("Editor") },
+                    onEditMetadata = { track -> trackToEdit = track; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying
                 )
                 else -> MetadataEditorScreen(
                     modifier = Modifier.padding(padding),
-                    initialUri = trackToEditUri,
-                    onInitialUriConsumed = { trackToEditUri = null },
-                    libraryTracks = tracks
+                    initialUri = trackToEdit?.uri,
+                    onInitialUriConsumed = { trackToEdit = null },
+                    libraryTracks = tracks,
+                    initialTrack = trackToEdit
                 )
                 }
             }

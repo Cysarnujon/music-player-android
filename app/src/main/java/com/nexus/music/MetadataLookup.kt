@@ -41,19 +41,16 @@ object MetadataLookupService {
             var musicBrainzCalls = 0
             fun genreForArtist(artistName: String): String? =
                 genreByArtist.getOrPut(normalizeName(artistName)) {
-                    curatedArtistGenres[normalizeName(artistName)] ?: run {
-                        if (musicBrainzCalls > 0) Thread.sleep(1100L)
-                        musicBrainzCalls++
-                        runCatching { musicBrainzArtistGenre(artistName) }.getOrNull()
-                    }
+                    if (musicBrainzCalls > 0) Thread.sleep(1100L)
+                    musicBrainzCalls++
+                    runCatching { musicBrainzArtistGenre(artistName) }.getOrNull()
                 }
             val enriched = results.map { suggestion ->
-                if (suggestion.genre.isBlank() || normalizeName(suggestion.genre) in genericGenreTags) {
-                    val artistGenre = genreForArtist(suggestion.artist)
-                    if (artistGenre != null) suggestion.copy(genre = artistGenre) else suggestion
-                } else {
-                    suggestion
-                }
+                // Curated artist knowledge always wins; MusicBrainz only
+                // replaces broad/generic catalog genres.
+                val artistGenre = curatedArtistGenres[normalizeName(suggestion.artist)]
+                    ?: if (isGenericGenre(suggestion.genre)) genreForArtist(suggestion.artist) else null
+                if (artistGenre != null) suggestion.copy(genre = artistGenre) else suggestion
             }
             enriched.map { suggestion ->
                 val bitmap = suggestion.coverUrl.takeIf { it.isNotBlank() }?.let { downloadCover(it) }
@@ -68,8 +65,18 @@ object MetadataLookupService {
 
     private val genericGenreTags = setOf(
         "brazilian music", "brazilian", "brazil", "latin", "latin music",
-        "world", "world music", "popular", "music of brazil"
+        "world", "world music", "popular", "music of brazil",
+        "musica brasileira", "musica latina", "latina", "brasileira", "brasil",
+        "internacional", "musica internacional"
     )
+
+    private fun isGenericGenre(genre: String): Boolean {
+        if (genre.isBlank()) return true
+        val normalized = normalizeName(genre)
+        return normalized in genericGenreTags ||
+            normalized.contains("brazil") || normalized.contains("brasileir") ||
+            normalized.contains("latina") || normalized == "latin"
+    }
 
     private val curatedArtistGenres = mapOf(
         "gusttavo lima" to "Sertanejo",

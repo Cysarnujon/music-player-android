@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Bitmap.CompressFormat
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -74,7 +75,8 @@ fun MetadataEditorScreen(
     modifier: Modifier = Modifier,
     initialUri: Uri? = null,
     onInitialUriConsumed: () -> Unit = {},
-    libraryTracks: List<MusicTrack> = emptyList()
+    libraryTracks: List<MusicTrack> = emptyList(),
+    initialTrack: MusicTrack? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -186,7 +188,7 @@ fun MetadataEditorScreen(
         status = "Sugestão do ${suggestion.source} aplicada. Revise e toque em Salvar metadados."
     }
 
-    fun loadUri(uri: Uri) {
+    fun loadUri(uri: Uri, knownTrack: MusicTrack? = null) {
             selectedUri = uri
             recognition = null
             onlineSuggestions = emptyList()
@@ -235,9 +237,24 @@ fun MetadataEditorScreen(
                     cover = it.cover
                     coverChanged = false
                     status = "Arquivo carregado. Faça as alterações e salve."
-                }.onFailure {
-                    selectedUri = null
-                    status = "Não foi possível ler o arquivo: ${it.message ?: "erro desconhecido"}"
+                }.onFailure { error ->
+                    if (knownTrack != null) {
+                        // Format not readable by the tag library: still open the
+                        // editor with library metadata so the track is visible,
+                        // but say so explicitly (saving may fail for this format).
+                        fileName = knownTrack.title
+                        title = knownTrack.title
+                        artist = knownTrack.artist
+                        album = knownTrack.album
+                        genre = knownTrack.genre
+                        year = if (knownTrack.year > 0) knownTrack.year.toString() else ""
+                        status = "Este formato não pôde ser lido para edição de tags (${error.message ?: "erro desconhecido"}). Os dados da biblioteca foram carregados."
+                        Toast.makeText(context, "Formato não suportado para edição de tags.", Toast.LENGTH_LONG).show()
+                    } else {
+                        selectedUri = null
+                        status = "Não foi possível ler o arquivo: ${error.message ?: "erro desconhecido"}"
+                        Toast.makeText(context, "Não foi possível abrir este arquivo.", Toast.LENGTH_LONG).show()
+                    }
                 }
                 busy = false
             }
@@ -247,9 +264,9 @@ fun MetadataEditorScreen(
         if (uri != null) loadUri(uri)
     }
 
-    LaunchedEffect(initialUri) {
+    LaunchedEffect(initialUri, initialTrack) {
         initialUri?.let {
-            loadUri(it)
+            loadUri(it, initialTrack)
             onInitialUriConsumed()
         }
     }
@@ -301,8 +318,12 @@ fun MetadataEditorScreen(
                     } finally { temp.delete() }
                 }
             }
-            status = if (result.isSuccess) "Metadados salvos no arquivo."
-                else "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
+            if (result.isSuccess) {
+                status = "Metadados salvos no arquivo."
+            } else {
+                status = "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
+                Toast.makeText(context, "Falha ao salvar neste formato.", Toast.LENGTH_LONG).show()
+            }
             busy = false
         }
     }
@@ -364,6 +385,7 @@ fun MetadataEditorScreen(
             TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Abrir arquivo do dispositivo")
             }
+            Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
         }
         if (selectedUri != null) {
             Column(
@@ -517,7 +539,7 @@ fun MetadataEditorScreen(
                             items(pickerTracks, key = { it.id }) { track ->
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { showLibraryPicker = false; loadUri(track.uri) }
+                                        .clickable { showLibraryPicker = false; loadUri(track.uri, track) }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -566,8 +588,16 @@ private fun displayName(context: Context, uri: Uri): String? {
 private fun copyToCache(context: Context, uri: Uri): File {
     // Jaudiotagger detects the format from the file extension: always using
     // ".mp3" made FLAC/M4A/OGG edits fail to parse. Use the real extension.
-    val extension = displayName(context, uri)?.substringAfterLast('.', "mp3")
-        ?.takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
+    val extension = displayName(context, uri)?.substringAfterLast('.', "")?.lowercase()
+        ?.takeIf { it.matches(Regex("[a-z0-9]{2,5}")) }
+        ?: when (context.contentResolver.getType(uri)) {
+            "audio/flac", "audio/x-flac" -> "flac"
+            "audio/mp4", "audio/x-m4a" -> "m4a"
+            "audio/ogg" -> "ogg"
+            "audio/opus" -> "opus"
+            "audio/wav", "audio/x-wav" -> "wav"
+            else -> "mp3"
+        }
     val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
     context.contentResolver.openInputStream(uri)?.use { input ->
         temp.outputStream().use { output -> input.copyTo(output) }
