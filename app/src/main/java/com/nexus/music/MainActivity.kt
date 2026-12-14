@@ -2667,7 +2667,7 @@ private fun HomeScreen(
             val collectionCards = listOf(
                 CollectionShelfCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", tracks.firstOrNull()) { onOpenCollection("Músicas", "") },
                 CollectionShelfCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", homeMixes.firstOrNull { it.category == MixCategory.ALBUM }?.tracks?.firstOrNull() ?: tracks.firstOrNull()) { onOpenCollection("Álbuns", "") },
-                CollectionShelfCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", topArtists.firstOrNull()?.second ?: tracks.firstOrNull()) { onOpenCollection("Artistas", "") },
+                CollectionShelfCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", topArtists.firstOrNull()?.second ?: tracks.firstOrNull(), circular = true) { onOpenCollection("Artistas", "") },
                 CollectionShelfCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", homeMixes.firstOrNull { it.category == MixCategory.GENERO }?.tracks?.firstOrNull() ?: tracks.firstOrNull()) { onOpenCollection("Gêneros", "") },
                 CollectionShelfCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", homeMixes.firstOrNull { it.category == MixCategory.ANO }?.tracks?.firstOrNull() ?: tracks.firstOrNull()) { onOpenCollection("Ano", "") },
                 CollectionShelfCard(
@@ -2682,7 +2682,28 @@ private fun HomeScreen(
                         Column(Modifier.width(140.dp).clickable { card.onClick() }) {
                             val representative = card.representative
                             if (representative != null) {
-                                TrackArtwork(representative, Modifier.fillMaxWidth().aspectRatio(1f), card.icon, maxDimension = 256)
+                                if (card.circular) {
+                                    Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+                                        Box(
+                                            Modifier.size(84.dp).clip(CircleShape).background(SurfaceDark)
+                                                .border(1.dp, Hairline, CircleShape)
+                                        ) {
+                                            TrackArtwork(representative, Modifier.fillMaxSize(), card.icon, maxDimension = 256)
+                                        }
+                                    }
+                                } else {
+                                    TrackArtwork(representative, Modifier.fillMaxWidth().aspectRatio(1f), card.icon, maxDimension = 256)
+                                }
+                            } else if (card.circular) {
+                                Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+                                    Box(
+                                        Modifier.size(84.dp).clip(CircleShape).background(AccentTint)
+                                            .border(1.dp, Hairline, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(card.icon, null, tint = Accent, modifier = Modifier.size(40.dp))
+                                    }
+                                }
                             } else {
                                 Box(
                                     Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(AccentTint)
@@ -2726,6 +2747,7 @@ private data class CollectionShelfCard(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val detail: String,
     val representative: MusicTrack?,
+    val circular: Boolean = false,
     val onClick: () -> Unit
 )
 
