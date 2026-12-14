@@ -254,6 +254,9 @@ private fun NexusMusicApp() {
     var originalQueueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
     val restoredPlaybackState = remember { PlaybackStateStore.load(context) }
+    var restoredPausedPending by remember { mutableStateOf(false) }
+    var playbackRestorePending by remember { mutableStateOf(restoredPlaybackState != null) }
+    var restoredQueueApplied by remember { mutableStateOf(false) }
     var shuffleEnabled by remember { mutableStateOf(restoredPlaybackState?.shuffle ?: false) }
     var repeatMode by remember { mutableStateOf(restoredPlaybackState?.repeat ?: "off") }
     var isPlaying by remember { mutableStateOf(false) }
@@ -566,6 +569,115 @@ private fun NexusMusicApp() {
         return items to (centerIndex.coerceIn(bounds) - bounds.first)
     }
 
+    // Snapshot restore (Phase 4): decide cold vs. live session as soon as the
+    // library and/or the controller are available. Declared before the
+    // autoplay effect below so a cold prepare is gated paused (never played).
+    fun applyColdRestoredSnapshot() {
+        val snapshot = restoredPlaybackState ?: return
+        val byId = tracks.associateBy { it.id }
+        val rebuilt = snapshot.rebuiltWithAvailable(byId.keys, tracks.associate { it.id to it.duration })
+        if (rebuilt.isEmpty) {
+            PlaybackStateStore.clear(context)
+            queueTracks = emptyList()
+            originalQueueTracks = emptyList()
+            currentTrack = null
+            queueIndex = -1
+            playbackPosition = 0L
+            restoredPausedPending = false
+        } else {
+            val mapped = rebuilt.queueIds.mapNotNull { byId[it] }
+            queueTracks = mapped
+            originalQueueTracks = if (rebuilt.shuffle) {
+                rebuilt.originalIds.orEmpty().mapNotNull { byId[it] }
+            } else {
+                mapped
+            }
+            val restoredTrack = byId[rebuilt.currentId] ?: mapped.first()
+            currentTrack = restoredTrack
+            queueIndex = mapped.indexOfFirst { it.id == restoredTrack.id }
+            val savedPosId = PlaybackStateStore.loadPositionId(context)
+            val savedPosMs = PlaybackStateStore.loadPositionMs(context)
+            val effectivePos = if (savedPosId == rebuilt.currentId && savedPosMs != null) savedPosMs else rebuilt.positionMs
+            playbackPosition = if (restoredTrack.duration > 0L) {
+                effectivePos.coerceIn(0L, restoredTrack.duration - 1L)
+            } else {
+                effectivePos.coerceAtLeast(0L)
+            }
+            restoredPausedPending = true
+        }
+        restoredQueueApplied = true
+    }
+
+    fun applyRestoredPlaybackSnapshot() {
+        if (!playbackRestorePending || restoredPlaybackState == null || tracks.isEmpty()) return
+        val activePlayer = player
+        if (activePlayer == null) {
+            if (!restoredQueueApplied) applyColdRestoredSnapshot()
+            return
+        }
+        if (activePlayer.mediaItemCount == 0) {
+            if (!restoredQueueApplied) applyColdRestoredSnapshot() else restoredPausedPending = currentTrack != null
+            playbackRestorePending = false
+            return
+        }
+        // Live session: the player wins current/position/isPlaying/repeat.
+        val snapshot = restoredPlaybackState
+        val byId = tracks.associateBy { it.id }
+        val liveId = activePlayer.currentMediaItem?.mediaId?.toLongOrNull()
+        val rebuilt = snapshot.rebuiltWithAvailable(byId.keys, tracks.associate { it.id to it.duration })
+        fun adoptSessionRepeat() {
+            repeatMode = when (activePlayer.repeatMode) {
+                Player.REPEAT_MODE_ALL -> "all"
+                Player.REPEAT_MODE_ONE -> "one"
+                else -> "off"
+            }
+        }
+        if (liveId != null && liveId in rebuilt.queueIds) {
+            val mapped = rebuilt.queueIds.mapNotNull { byId[it] }
+            queueTracks = mapped
+            originalQueueTracks = if (rebuilt.shuffle) {
+                rebuilt.originalIds.orEmpty().mapNotNull { byId[it] }
+            } else {
+                mapped
+            }
+            currentTrack = byId[liveId]
+            queueIndex = mapped.indexOfFirst { it.id == liveId }
+            playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
+            isPlaying = activePlayer.isPlaying
+            shuffleEnabled = rebuilt.shuffle
+            adoptSessionRepeat()
+        } else {
+            val windowTracks = (0 until activePlayer.mediaItemCount).map { i ->
+                activePlayer.getMediaItemAt(i).mediaId.toLongOrNull()?.let { byId[it] }
+            }
+            if (liveId != null && windowTracks.none { it == null } && windowTracks.any { it?.id == liveId }) {
+                val mapped = windowTracks.filterNotNull()
+                queueTracks = mapped
+                originalQueueTracks = mapped
+                currentTrack = byId[liveId]
+                queueIndex = mapped.indexOfFirst { it.id == liveId }
+                playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
+                isPlaying = activePlayer.isPlaying
+                adoptSessionRepeat()
+            } else {
+                // Unsafe mapping (unknown mediaId): keep today's behavior,
+                // i.e. no logical queue until the user selects a track.
+                queueTracks = emptyList()
+                originalQueueTracks = emptyList()
+                currentTrack = null
+                queueIndex = -1
+                playbackPosition = 0L
+                isPlaying = activePlayer.isPlaying
+                adoptSessionRepeat()
+            }
+        }
+        restoredPausedPending = false
+        restoredQueueApplied = true
+        playbackRestorePending = false
+    }
+
+    LaunchedEffect(tracks, player) { applyRestoredPlaybackSnapshot() }
+
     LaunchedEffect(player, queueTracks, currentTrack) {
         val activePlayer = player ?: return@LaunchedEffect
 
@@ -577,7 +689,9 @@ private fun NexusMusicApp() {
                 val (pendingItems, pendingWindowIndex) = windowedMediaItems(pendingIndex)
                 activePlayer.setMediaItems(pendingItems, pendingWindowIndex, playbackPosition.coerceAtLeast(0L))
                 activePlayer.prepare()
-                activePlayer.play()
+                // Restored cold start stays paused; the gate is consumed by the
+                // same-track transition below, by play, or by startQueueTrack.
+                if (!restoredPausedPending) activePlayer.play()
             }
         }
     }
@@ -646,6 +760,7 @@ private fun NexusMusicApp() {
 
     fun startQueueTrack(index: Int, startPositionMs: Long = 0L) {
         val selectedTrack = queueTracks.getOrNull(index) ?: return
+        restoredPausedPending = false
         queueIndex = index
         currentTrack = selectedTrack
         applyTrackGain(selectedTrack)
@@ -783,6 +898,7 @@ private fun NexusMusicApp() {
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    if (playing) restoredPausedPending = false
                     if (!playing) {
                         currentTrack?.let {
                             PlaybackStateStore.savePosition(context, it.id, activePlayer.currentPosition.coerceAtLeast(0L))
@@ -811,10 +927,16 @@ private fun NexusMusicApp() {
                         queueIndex = index
                         currentTrack = transitionedTrack
                         applyTrackGain(transitionedTrack)
-                        playbackPosition = 0L
                         if (trackChanged) {
+                            playbackPosition = 0L
                             persistPlaybackSnapshot(0L)
                             PlaybackStateStore.savePosition(context, transitionedTrack.id, 0L)
+                        } else if (restoredPausedPending) {
+                            // Transition from preparing the restored paused
+                            // window for this same track: keep its position.
+                            restoredPausedPending = false
+                        } else {
+                            playbackPosition = 0L
                         }
                         MusicWidgetProvider.updateWidgets(context, transitionedTrack.title, transitionedTrack.artist, activePlayer.isPlaying)
                         if (stopAfterCurrent) {
