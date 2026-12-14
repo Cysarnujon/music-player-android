@@ -1144,6 +1144,8 @@ private fun NexusMusicApp() {
                     onCycleSpeed = ::cyclePlaybackSpeed,
                     onOpenLyrics = { sideDestination = "Letras" },
                     onOpenEqualizer = { sideDestination = "Equalizador" },
+                    onOpenSpatialAudio = { sideDestination = "Espacial" },
+                    onOpenCrossfade = { sideDestination = "Crossfade" },
                     onOpenSleepTimer = { showSleepTimerDialog = true },
                     replayGainEnabled = replayGainEnabled,
                     onToggleReplayGain = { replayGainEnabled = !replayGainEnabled }
@@ -3373,6 +3375,8 @@ private fun FullPlayerScreen(
     onCycleSpeed: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenSpatialAudio: () -> Unit,
+    onOpenCrossfade: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     replayGainEnabled: Boolean,
     onToggleReplayGain: () -> Unit
@@ -3400,6 +3404,8 @@ private fun FullPlayerScreen(
                     "Definir como toque" to { setTrackAsRingtone(context, track) },
                     "Letras sincronizadas" to onOpenLyrics,
                     "Equalizador" to onOpenEqualizer,
+                    "Áudio espacial" to onOpenSpatialAudio,
+                    "Crossfade" to onOpenCrossfade,
                     "Velocidade: ${playbackSpeed}x" to onCycleSpeed,
                     "Temporizador de desligamento" to onOpenSleepTimer,
                     (if (replayGainEnabled) "Desativar normalização de volume" else "Ativar ReplayGain") to onToggleReplayGain,
