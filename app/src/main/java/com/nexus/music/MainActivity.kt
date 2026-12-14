@@ -408,6 +408,8 @@ private fun NexusMusicApp() {
                     playlists = loadSavedPlaylists(context)
                     historyEntries = restoredHistory
                     playbackSpeed = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getFloat("playback_speed", 1f)
+                    replayGainEnabled = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getBoolean("replay_gain_enabled", replayGainEnabled)
+                    stopAfterCurrent = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getBoolean("stop_after_current", stopAfterCurrent)
                     Toast.makeText(context, "Backup restaurado.", Toast.LENGTH_LONG).show()
                 } else Toast.makeText(context, "Arquivo de backup inválido ou incompatível.", Toast.LENGTH_LONG).show()
             }
