@@ -381,4 +381,101 @@ class PlaybackQueueTest {
         assertEquals(1, rebuilt.queueIndex)
         assertEquals(0L, rebuilt.positionMs)
     }
+
+    @Test
+    fun manualNextInsideWindowSeeksNext() {
+        assertEquals(
+            ManualNextAction.SeekNextInWindow,
+            resolveManualNext(queueSize = 1_000, currentIndex = 100, windowStart = 0, windowCount = 351, repeatMode = "off")
+        )
+        assertEquals(
+            ManualNextAction.SeekNextInWindow,
+            resolveManualNext(queueSize = 1_000, currentIndex = 100, windowStart = 50, windowCount = 200, repeatMode = "off")
+        )
+    }
+
+    @Test
+    fun manualNextAtWindowEdgeLoadsNextLogicalIndex() {
+        assertEquals(
+            ManualNextAction.LoadIndex(350),
+            resolveManualNext(queueSize = 1_000, currentIndex = 349, windowStart = 0, windowCount = 350, repeatMode = "off")
+        )
+        // Repeat-all at a window edge (not queue end) still loads +1, not 0.
+        assertEquals(
+            ManualNextAction.LoadIndex(350),
+            resolveManualNext(queueSize = 1_000, currentIndex = 349, windowStart = 0, windowCount = 350, repeatMode = "all")
+        )
+    }
+
+    @Test
+    fun manualNextAtEndRepeatAllDependsOnQueueSize() {
+        assertEquals(
+            ManualNextAction.SeekToZero,
+            resolveManualNext(queueSize = 501, currentIndex = 500, windowStart = 250, windowCount = 251, repeatMode = "all")
+        )
+        assertEquals(
+            ManualNextAction.LoadIndex(0),
+            resolveManualNext(queueSize = 502, currentIndex = 501, windowStart = 251, windowCount = 251, repeatMode = "all")
+        )
+    }
+
+    @Test
+    fun manualNextAtEndWithOffOneOrUnknownRepeatIsNoOp() {
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 10, currentIndex = 9, windowStart = 0, windowCount = 10, repeatMode = "off")
+        )
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 10, currentIndex = 9, windowStart = 0, windowCount = 10, repeatMode = "one")
+        )
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 10, currentIndex = 9, windowStart = 0, windowCount = 10, repeatMode = "xyz")
+        )
+    }
+
+    @Test
+    fun manualNextRepeatOneOutsideEndStillAdvances() {
+        assertEquals(
+            ManualNextAction.SeekNextInWindow,
+            resolveManualNext(queueSize = 100, currentIndex = 50, windowStart = 0, windowCount = 100, repeatMode = "one")
+        )
+    }
+
+    @Test
+    fun manualNextEmptyQueueOrInvalidCurrentIsNoOp() {
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 0, currentIndex = 0, windowStart = 0, windowCount = 0, repeatMode = "all")
+        )
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 100, currentIndex = -1, windowStart = 0, windowCount = 100, repeatMode = "all")
+        )
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 100, currentIndex = 100, windowStart = 0, windowCount = 100, repeatMode = "all")
+        )
+    }
+
+    @Test
+    fun manualNextDisplacedWindowIsNoOp() {
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 1_000, currentIndex = 100, windowStart = 900, windowCount = 100, repeatMode = "all")
+        )
+    }
+
+    @Test
+    fun manualNextClampsWindowStartAndCount() {
+        assertEquals(
+            ManualNextAction.SeekNextInWindow,
+            resolveManualNext(queueSize = 100, currentIndex = 10, windowStart = -50, windowCount = 99_999, repeatMode = "off")
+        )
+        assertEquals(
+            ManualNextAction.NoOp,
+            resolveManualNext(queueSize = 100, currentIndex = 10, windowStart = 0, windowCount = -5, repeatMode = "off")
+        )
+    }
 }

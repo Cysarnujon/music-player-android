@@ -52,6 +52,51 @@ internal fun queueWindowBounds(size: Int, centerIndex: Int, radius: Int): IntRan
     return start..endInclusive
 }
 
+/** Action resolved for a manual "next" tap; mirrors playNext() semantics. */
+internal sealed interface ManualNextAction {
+    data object SeekNextInWindow : ManualNextAction
+    data class LoadIndex(val index: Int) : ManualNextAction
+    data object SeekToZero : ManualNextAction
+    data object NoOp : ManualNextAction
+}
+
+/**
+ * Pure manual-next resolution over the logical queue and the player's
+ * ±250 window, mirroring MainActivity.playNext():
+ * - next inside the window: seek within it (repeat is not consulted, so
+ *   repeat-one outside the end still advances);
+ * - at the window edge but not the queue end: load currentIndex+1,
+ *   rebuilding the window around it;
+ * - at the queue end with repeat="all": LoadIndex(0) for queues over one
+ *   full window (>501), otherwise seek to window zero;
+ * - at the queue end with any other/unknown repeat: NoOp.
+ * Empty queue, invalid current index, or a window that (after clamping
+ * start/count into the queue) does not contain the current index: NoOp.
+ * The logical index wins over window has-next at the end with repeat-all
+ * on large queues.
+ */
+internal fun resolveManualNext(
+    queueSize: Int,
+    currentIndex: Int,
+    windowStart: Int,
+    windowCount: Int,
+    repeatMode: String
+): ManualNextAction {
+    if (queueSize <= 0 || currentIndex !in 0 until queueSize) return ManualNextAction.NoOp
+    val start = windowStart.coerceIn(0, queueSize - 1)
+    val count = windowCount.coerceIn(0, queueSize - start)
+    if (currentIndex !in start until start + count) return ManualNextAction.NoOp
+    val hasNextInWindow = currentIndex < start + count - 1
+    val isAtQueueEnd = currentIndex == queueSize - 1
+    return when {
+        hasNextInWindow -> ManualNextAction.SeekNextInWindow
+        !isAtQueueEnd -> ManualNextAction.LoadIndex(currentIndex + 1)
+        repeatMode == "all" && queueSize > 501 -> ManualNextAction.LoadIndex(0)
+        repeatMode == "all" -> ManualNextAction.SeekToZero
+        else -> ManualNextAction.NoOp
+    }
+}
+
 /**
  * Pure snapshot of the playback queue (ids only), in the v1 string format:
  * `v=1;q=<effective order ids>;o=<original order ids, omitted when shuf=0>;`
