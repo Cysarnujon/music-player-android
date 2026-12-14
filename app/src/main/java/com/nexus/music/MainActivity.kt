@@ -69,6 +69,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.window.PopupProperties
@@ -1269,6 +1271,10 @@ private fun NexusMusicApp() {
                             isFavorite = track.id in favoriteIds,
                             onToggleFavorite = { toggleFavorite(track) },
                             onNext = ::playNext,
+                            onPrevious = ::playPrevious,
+                            shuffleEnabled = shuffleEnabled,
+                            onToggleShuffle = ::toggleShuffle,
+                            onSeek = { position -> player?.seekTo(position); playbackPosition = position },
                             onOpen = { sideDestination = null; showFullPlayer = true }
                         )
                     }
@@ -3786,9 +3792,10 @@ private fun MiniPlayer(
     track: MusicTrack, playing: Boolean, isFavorite: Boolean,
     position: Long,
     onToggleFavorite: () -> Unit, onPlayPause: () -> Unit,
-    onNext: () -> Unit, onOpen: () -> Unit
+    onNext: () -> Unit, onPrevious: () -> Unit,
+    shuffleEnabled: Boolean, onToggleShuffle: () -> Unit, onSeek: (Long) -> Unit,
+    onOpen: () -> Unit
 ) {
-    val progress = (position.toFloat() / track.duration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
     val coverAccent = rememberCoverAccent(track, 128)
     Column(Modifier.fillMaxWidth().background(Background).clickable(onClick = onOpen)) {
         Row(
@@ -3799,6 +3806,16 @@ private fun MiniPlayer(
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(track.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onToggleShuffle) {
+                Icon(
+                    Icons.Rounded.Shuffle,
+                    if (shuffleEnabled) "Aleatório ligado" else "Aleatório desligado",
+                    tint = if (shuffleEnabled) Accent else Muted
+                )
+            }
+            IconButton(onClick = onPrevious) {
+                Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White)
             }
             IconButton(onClick = onPlayPause) {
                 Icon(
@@ -3817,9 +3834,13 @@ private fun MiniPlayer(
                 )
             )
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF343A43))) {
-            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(coverAccent))
-        }
+        ThinProgressSlider(
+            position = position,
+            duration = track.duration,
+            onSeek = onSeek,
+            modifier = Modifier.semantics { contentDescription = "Barra de progresso" },
+            accent = coverAccent
+        )
     }
 }
 
