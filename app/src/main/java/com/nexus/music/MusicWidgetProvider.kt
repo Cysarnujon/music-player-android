@@ -25,7 +25,7 @@ class MusicWidgetProvider : AppWidgetProvider() {
         val future = try {
             MediaController.Builder(
                 context,
-                SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
+                SessionToken(context, ComponentName(context, "com.nexus.music.MusicPlaybackService"))
             ).buildAsync()
         } catch (e: Exception) {
             pendingResult.finish()

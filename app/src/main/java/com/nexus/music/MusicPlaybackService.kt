@@ -30,6 +30,7 @@ object PlaybackAudioSession {
 }
 
 @OptIn(UnstableApi::class)
+@UnstableApi
 class MusicPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var activePlayer: ExoPlayer? = null

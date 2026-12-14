@@ -568,7 +568,6 @@ private fun NexusMusicApp() {
             MediaItem.Builder()
                 .setUri(track.uri)
                 .setMediaId(track.id.toString())
-                .apply { if (track.folder.startsWith("Servidor")) setCustomCacheKey(track.id.toString()) }
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
                 .build()
         }
