@@ -1,6 +1,7 @@
 package com.nexus.music
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -61,5 +62,186 @@ class PlaybackQueueTest {
     fun windowCoversWholeSmallQueueAndEmptyQueue() {
         assertEquals(0..2, queueWindowBounds(size = 3, centerIndex = 1, radius = 250))
         assertEquals(IntRange.EMPTY, queueWindowBounds(size = 0, centerIndex = 0, radius = 2))
+    }
+
+    @Test
+    fun snapshotCodecRoundTripWithoutShuffleOmitsOriginalOrder() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(10L, 20L, 30L),
+            currentId = 20L,
+            queueIndex = 1,
+            shuffle = false,
+            repeat = "all",
+            positionMs = 1_234L
+        )
+
+        val encoded = PlaybackSnapshotCodec.encode(snapshot)
+
+        assertEquals("v=1;q=10,20,30;cur=20;idx=1;shuf=0;rep=all;pos=1234", encoded)
+        assertEquals(snapshot, PlaybackSnapshotCodec.decode(encoded))
+    }
+
+    @Test
+    fun snapshotCodecRoundTripWithShufflePreservesOriginalOrder() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(30L, 10L, 20L),
+            originalIds = listOf(10L, 20L, 30L),
+            currentId = 10L,
+            queueIndex = 1,
+            shuffle = true,
+            repeat = "one",
+            positionMs = 500L
+        )
+
+        val decoded = PlaybackSnapshotCodec.decode(PlaybackSnapshotCodec.encode(snapshot))
+
+        assertEquals(snapshot, decoded)
+    }
+
+    @Test
+    fun snapshotDecodeRejectsGarbageEmptyAndWrongVersion() {
+        assertNull(PlaybackSnapshotCodec.decode(null))
+        assertNull(PlaybackSnapshotCodec.decode(""))
+        assertNull(PlaybackSnapshotCodec.decode("   "))
+        assertNull(PlaybackSnapshotCodec.decode("lixo qualquer"))
+        assertNull(PlaybackSnapshotCodec.decode("v=2;q=1;cur=1;idx=0;shuf=0;rep=off;pos=0"))
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=1,abc;cur=1;idx=0;shuf=0;rep=off;pos=0"))
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=1;idx=0;shuf=0;rep=off;pos=0"))
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=1;cur=;idx=0;shuf=0;rep=off;pos=0"))
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=1;cur=-1;idx=0;shuf=0;rep=off;pos=0"))
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=1;cur=1;idx=0;shuf=2;rep=off;pos=0"))
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=1;cur=1;idx=0;shuf=0;rep=xyz;pos=0"))
+        val tooMany = (1L..50_001L).joinToString(",")
+        assertNull(PlaybackSnapshotCodec.decode("v=1;q=$tooMany;cur=1;idx=0;shuf=0;rep=off;pos=0"))
+    }
+
+    @Test
+    fun snapshotDecodeAcceptsEmptyQueue() {
+        val decoded = PlaybackSnapshotCodec.decode("v=1;q=;cur=;idx=-1;shuf=0;rep=off;pos=0")
+
+        assertEquals(PlaybackQueueSnapshot(emptyList()), decoded)
+    }
+
+    @Test
+    fun rebuildKeepsSurvivorsRecalculatesIndexAndClampsPosition() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(1L, 2L, 3L, 4L),
+            currentId = 3L,
+            queueIndex = 99,
+            repeat = "all",
+            positionMs = 999_999L
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(
+            availableIds = setOf(1L, 3L, 4L),
+            durationsMs = mapOf(3L to 10_000L)
+        )
+
+        assertEquals(listOf(1L, 3L, 4L), rebuilt.queueIds)
+        assertEquals(3L, rebuilt.currentId)
+        assertEquals(1, rebuilt.queueIndex)
+        assertEquals(10_000L, rebuilt.positionMs)
+        assertEquals("all", rebuilt.repeat)
+    }
+
+    @Test
+    fun rebuildPicksNextSurvivorWhenCurrentTrackIsGone() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(1L, 2L, 3L, 4L),
+            currentId = 2L,
+            queueIndex = 1,
+            positionMs = 5_000L
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(setOf(1L, 3L, 4L))
+
+        assertEquals(3L, rebuilt.currentId)
+        assertEquals(1, rebuilt.queueIndex)
+        assertEquals(0L, rebuilt.positionMs)
+    }
+
+    @Test
+    fun rebuildPicksPreviousSurvivorWhenCurrentIsLastAndGone() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(1L, 2L, 3L),
+            currentId = 3L,
+            queueIndex = 2,
+            positionMs = 5_000L
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(setOf(1L, 2L))
+
+        assertEquals(2L, rebuilt.currentId)
+        assertEquals(1, rebuilt.queueIndex)
+        assertEquals(0L, rebuilt.positionMs)
+    }
+
+    @Test
+    fun rebuildReturnsEmptyWhenNoTrackSurvives() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(1L, 2L),
+            currentId = 1L,
+            queueIndex = 0,
+            positionMs = 5_000L
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(emptySet())
+
+        assertTrue(rebuilt.isEmpty)
+        assertEquals(null, rebuilt.currentId)
+        assertEquals(-1, rebuilt.queueIndex)
+        assertEquals(0L, rebuilt.positionMs)
+    }
+
+    @Test
+    fun rebuildPreservesQueueLargerThanWindow() {
+        val ids = (1L..1_000L).toList()
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = ids,
+            currentId = 777L,
+            queueIndex = 776,
+            positionMs = 60_000L
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(ids.toSet(), mapOf(777L to 120_000L))
+
+        assertEquals(ids, rebuilt.queueIds)
+        assertEquals(777L, rebuilt.currentId)
+        assertEquals(776, rebuilt.queueIndex)
+        assertEquals(60_000L, rebuilt.positionMs)
+    }
+
+    @Test
+    fun rebuildWithShufflePreservesOriginalOrderForUnshuffle() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(3L, 1L, 2L),
+            originalIds = listOf(1L, 2L, 3L),
+            currentId = 1L,
+            queueIndex = 1,
+            shuffle = true
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(setOf(1L, 2L, 3L))
+
+        assertEquals(listOf(3L, 1L, 2L), rebuilt.queueIds)
+        assertEquals(listOf(1L, 2L, 3L), rebuilt.originalIds)
+        assertTrue(rebuilt.shuffle)
+    }
+
+    @Test
+    fun rebuildIgnoresDuplicatesAndNegativeIds() {
+        val snapshot = PlaybackQueueSnapshot(
+            queueIds = listOf(1L, -5L, 2L, 2L, 3L, -1L),
+            currentId = 2L,
+            queueIndex = 4,
+            positionMs = -50L
+        )
+
+        val rebuilt = snapshot.rebuiltWithAvailable(setOf(1L, 2L, 3L))
+
+        assertEquals(listOf(1L, 2L, 3L), rebuilt.queueIds)
+        assertEquals(2L, rebuilt.currentId)
+        assertEquals(1, rebuilt.queueIndex)
+        assertEquals(0L, rebuilt.positionMs)
     }
 }

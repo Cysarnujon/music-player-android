@@ -253,8 +253,9 @@ private fun NexusMusicApp() {
     var queueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var originalQueueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
-    var shuffleEnabled by rememberSaveable { mutableStateOf(false) }
-    var repeatMode by rememberSaveable { mutableStateOf("off") }
+    val restoredPlaybackState = remember { PlaybackStateStore.load(context) }
+    var shuffleEnabled by rememberSaveable { mutableStateOf(restoredPlaybackState?.shuffle ?: false) }
+    var repeatMode by rememberSaveable { mutableStateOf(restoredPlaybackState?.repeat ?: "off") }
     var isPlaying by remember { mutableStateOf(false) }
     var consecutivePlaybackErrors by remember { mutableIntStateOf(0) }
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
