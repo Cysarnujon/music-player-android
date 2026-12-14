@@ -1402,10 +1402,10 @@ private fun PlaylistScreen(
                             actions = buildList {
                                 add("Reproduzir agora" to { onPlay(track, effectiveSelectedTracks) })
                                 add("Editar metadados" to { onEditMetadata(track) })
+                                add((if (track.id in favoriteIds) "Remover dos favoritos" else "Adicionar aos favoritos") to { onToggleFavorite(track) })
                                 add("Compartilhar" to { shareTrack(context, track) })
                                 add("Definir como toque" to { setTrackAsRingtone(context, track) })
-                                if (isFavorites) add("Remover dos favoritos" to { onToggleFavorite(track) })
-                                else if (smartSelectedTracks == null) add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
+                                if (!isFavorites && smartSelectedTracks == null) add("Remover desta playlist" to { onRemoveFromPlaylist(openedPlaylist!!, track) })
                             }
                         )
                     }
