@@ -371,6 +371,19 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     private fun updateCrossfadeState() {
+        val extrasPreferences = getSharedPreferences("nexus_music_extras", MODE_PRIVATE)
+        val sleepDeadlineMs = extrasPreferences.getLong("sleep_timer_deadline_epoch_ms", 0L)
+        if (SleepTimerMath.isExpired(sleepDeadlineMs, System.currentTimeMillis())) {
+            extrasPreferences.edit().remove("sleep_timer_deadline_epoch_ms").commit()
+            val wasPlaying = activePlayer?.let { it.isPlaying || it.playWhenReady } == true
+            if (wasPlaying) {
+                crossfadeJob?.cancel()
+                discardStandby()
+                standbyPlayer?.pause()
+                activePlayer?.pause()
+            }
+            return
+        }
         val outgoing = activePlayer ?: return
         val preferences = getSharedPreferences("nexus_music_crossfade", MODE_PRIVATE)
         val enabled = preferences.getBoolean("enabled", false)

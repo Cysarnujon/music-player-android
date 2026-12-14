@@ -281,7 +281,9 @@ private fun NexusMusicApp() {
     }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var stopAfterCurrent by rememberSaveable { mutableStateOf(false) }
-    var sleepTimerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var sleepTimerDeadlineMs by rememberSaveable {
+        mutableLongStateOf(context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).getLong("sleep_timer_deadline_epoch_ms", 0L))
+    }
     var mediaStoreRefreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     BackHandler(enabled = drawerState.isOpen || sideDestination != null || showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
@@ -901,29 +903,31 @@ private fun NexusMusicApp() {
     }
 
     fun startSleepTimer(minutes: Int) {
-        sleepTimerJob?.cancel()
+        val deadlineMs = System.currentTimeMillis() + SleepTimerMath.minutesToMs(minutes)
+        sleepTimerDeadlineMs = deadlineMs
         stopAfterCurrent = false
-        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
-        sleepTimerJob = coroutineScope.launch {
-            kotlinx.coroutines.delay(minutes * 60_000L)
-            player?.pause()
-            sleepTimerJob = null
-            Toast.makeText(context, "Temporizador finalizado", Toast.LENGTH_SHORT).show()
-        }
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit()
+            .putBoolean("stop_after_current", false)
+            .putLong("sleep_timer_deadline_epoch_ms", deadlineMs)
+            .commit()
     }
 
     fun stopAfterCurrentTrack() {
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
+        sleepTimerDeadlineMs = 0L
         stopAfterCurrent = true
-        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", true).apply()
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit()
+            .remove("sleep_timer_deadline_epoch_ms")
+            .putBoolean("stop_after_current", true)
+            .commit()
     }
 
     fun cancelSleepTimer() {
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
+        sleepTimerDeadlineMs = 0L
         stopAfterCurrent = false
-        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit().putBoolean("stop_after_current", false).apply()
+        context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE).edit()
+            .remove("sleep_timer_deadline_epoch_ms")
+            .putBoolean("stop_after_current", false)
+            .commit()
     }
 
     LaunchedEffect(player, repeatMode) {
@@ -1452,6 +1456,13 @@ private fun NexusMusicApp() {
             }
         }
         if (showSleepTimerDialog) {
+            var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(showSleepTimerDialog, sleepTimerDeadlineMs) {
+                while (true) {
+                    nowTick = System.currentTimeMillis()
+                    kotlinx.coroutines.delay(30_000L)
+                }
+            }
             AlertDialog(
                 onDismissRequest = { showSleepTimerDialog = false },
                 title = { Text("Temporizador de desligamento") },
@@ -1460,7 +1471,7 @@ private fun NexusMusicApp() {
                         Text("Escolha quando o Nexus Music deve pausar a reprodução.")
                         Text(
                             when {
-                                sleepTimerJob?.isActive == true -> "Temporizador ativo."
+                                sleepTimerDeadlineMs > nowTick -> "Temporizador ativo — restam ${SleepTimerMath.formatRemaining(SleepTimerMath.remainingMs(sleepTimerDeadlineMs, nowTick))}"
                                 stopAfterCurrent -> "A reprodução para ao terminar esta música."
                                 else -> "Nenhum temporizador ativo."
                             },
@@ -1481,7 +1492,7 @@ private fun NexusMusicApp() {
                         }
                         TextButton(
                             onClick = { cancelSleepTimer(); showSleepTimerDialog = false },
-                            enabled = sleepTimerJob?.isActive == true || stopAfterCurrent
+                            enabled = sleepTimerDeadlineMs > nowTick || stopAfterCurrent
                         ) {
                             Text("Cancelar temporizador")
                         }
