@@ -254,8 +254,8 @@ private fun NexusMusicApp() {
     var originalQueueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
     val restoredPlaybackState = remember { PlaybackStateStore.load(context) }
-    var shuffleEnabled by rememberSaveable { mutableStateOf(restoredPlaybackState?.shuffle ?: false) }
-    var repeatMode by rememberSaveable { mutableStateOf(restoredPlaybackState?.repeat ?: "off") }
+    var shuffleEnabled by remember { mutableStateOf(restoredPlaybackState?.shuffle ?: false) }
+    var repeatMode by remember { mutableStateOf(restoredPlaybackState?.repeat ?: "off") }
     var isPlaying by remember { mutableStateOf(false) }
     var consecutivePlaybackErrors by remember { mutableIntStateOf(0) }
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
@@ -592,10 +592,16 @@ private fun NexusMusicApp() {
         // progress bar. Assigning only when the whole second changes keeps
         // recomposition to ~1/s instead of waking the tree every 500 ms.
         val activePlayer = player ?: return@LaunchedEffect
+        var lastPositionSaveAtMs = 0L
         while (true) {
             if (activePlayer.isPlaying) {
                 val pos = activePlayer.currentPosition.coerceAtLeast(0L)
                 if (pos / 1000L != playbackPosition / 1000L) playbackPosition = pos
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastPositionSaveAtMs >= 5_000L) {
+                    currentTrack?.let { PlaybackStateStore.savePosition(context, it.id, pos) }
+                    lastPositionSaveAtMs = nowMs
+                }
             }
             kotlinx.coroutines.delay(if (activePlayer.isPlaying) 500L else 1000L)
         }
@@ -614,6 +620,24 @@ private fun NexusMusicApp() {
         }
     }
 
+    // Snapshot persistence hook: call only from handlers/events after the
+    // queue states above are updated, never during composition. Always the
+    // full logical queue (queueTracks), never the ±250 player window.
+    fun persistPlaybackSnapshot(positionMs: Long = playbackPosition) {
+        PlaybackStateStore.save(
+            context,
+            PlaybackQueueSnapshot(
+                queueIds = queueTracks.map { it.id },
+                originalIds = if (shuffleEnabled) originalQueueTracks.map { it.id } else null,
+                currentId = currentTrack?.id,
+                queueIndex = queueIndex,
+                shuffle = shuffleEnabled,
+                repeat = repeatMode,
+                positionMs = positionMs.coerceAtLeast(0L)
+            )
+        )
+    }
+
     fun recordHistory(track: MusicTrack) {
         coroutineScope.launch {
             historyEntries = PlaybackHistoryStore.recordAndGet(context, track)
@@ -627,6 +651,8 @@ private fun NexusMusicApp() {
         applyTrackGain(selectedTrack)
         recordHistory(selectedTrack)
         playbackPosition = startPositionMs.coerceAtLeast(0L)
+        persistPlaybackSnapshot(playbackPosition)
+        PlaybackStateStore.savePosition(context, selectedTrack.id, playbackPosition)
         player?.let { controller ->
             val (windowItems, windowIndex) = windowedMediaItems(index)
             controller.setMediaItems(windowItems, windowIndex, playbackPosition)
@@ -652,6 +678,7 @@ private fun NexusMusicApp() {
         if (playbackPosition > 3_000L) {
             controller?.seekTo(0L)
             playbackPosition = 0L
+            currentTrack?.let { PlaybackStateStore.savePosition(context, it.id, 0L) }
         } else if (controller?.hasPreviousMediaItem() == true) {
             controller.seekToPreviousMediaItem()
         } else if (queueIndex > 0) {
@@ -660,6 +687,7 @@ private fun NexusMusicApp() {
         } else {
             controller?.seekTo(0L)
             playbackPosition = 0L
+            currentTrack?.let { PlaybackStateStore.savePosition(context, it.id, 0L) }
         }
     }
 
@@ -676,6 +704,7 @@ private fun NexusMusicApp() {
         }
         val restoredIndex = queueTracks.indexOfFirst { it.id == activeId }.takeIf { it >= 0 } ?: 0
         if (queueTracks.isNotEmpty()) startQueueTrack(restoredIndex, resumePosition)
+        else persistPlaybackSnapshot(resumePosition)
     }
 
     fun cycleRepeatMode() {
@@ -684,6 +713,7 @@ private fun NexusMusicApp() {
             "all" -> "one"
             else -> "off"
         }
+        persistPlaybackSnapshot()
     }
 
     LaunchedEffect(player, playbackSpeed) {
@@ -753,6 +783,11 @@ private fun NexusMusicApp() {
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    if (!playing) {
+                        currentTrack?.let {
+                            PlaybackStateStore.savePosition(context, it.id, activePlayer.currentPosition.coerceAtLeast(0L))
+                        }
+                    }
                     MusicWidgetProvider.updateWidgets(context, currentTrack?.title, currentTrack?.artist, playing)
                 }
 
@@ -762,6 +797,7 @@ private fun NexusMusicApp() {
                     if (index >= 0) {
                         val transitionedTrack = queueTracks[index]
                         val previousQueueIndex = queueIndex
+                        val trackChanged = currentTrack?.id != transitionedTrack.id
                         // NOTE: consecutivePlaybackErrors is NOT reset here.
                         // Error -> skip -> transition would reset it every
                         // time and loop through a whole broken queue; it is
@@ -776,6 +812,10 @@ private fun NexusMusicApp() {
                         currentTrack = transitionedTrack
                         applyTrackGain(transitionedTrack)
                         playbackPosition = 0L
+                        if (trackChanged) {
+                            persistPlaybackSnapshot(0L)
+                            PlaybackStateStore.savePosition(context, transitionedTrack.id, 0L)
+                        }
                         MusicWidgetProvider.updateWidgets(context, transitionedTrack.title, transitionedTrack.artist, activePlayer.isPlaying)
                         if (stopAfterCurrent) {
                             activePlayer.pause()

@@ -34,7 +34,11 @@ internal object PlaybackStateStore {
     }
 
     fun clear(context: Context) {
-        preferences(context).edit().remove(KEY_SNAPSHOT).apply()
+        preferences(context).edit()
+            .remove(KEY_SNAPSHOT)
+            .remove(KEY_POSITION_ID)
+            .remove(KEY_POSITION_MS)
+            .apply()
     }
 
     fun savePosition(context: Context, trackId: Long, positionMs: Long) {
