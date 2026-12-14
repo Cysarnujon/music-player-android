@@ -189,6 +189,15 @@ internal fun appendIfAbsent(ids: List<Long>, id: Long): List<Long> =
 internal fun removeAllOccurrences(ids: List<Long>, id: Long): List<Long> =
     ids.filter { it != id }
 
+/** First free "Fila atual" / "Fila atual (2)" / ... name for a saved queue. */
+internal fun suggestedQueuePlaylistName(existingNames: Set<String>): String {
+    val base = "Fila atual"
+    if (base !in existingNames) return base
+    var suffix = 2
+    while ("$base ($suffix)" in existingNames) suffix++
+    return "$base ($suffix)"
+}
+
 /** Names that would collide with the built-in Favorites/smart playlists. */
 internal fun isReservedPlaylistName(name: String): Boolean =
     name == "♥ Favoritas" || name.startsWith("smart:")

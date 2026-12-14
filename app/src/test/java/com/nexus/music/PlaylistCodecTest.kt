@@ -74,6 +74,25 @@ class PlaylistCodecTest {
     }
 
     @Test
+    fun suggestedQueueNameWithoutConflictIsBase() {
+        assertEquals("Fila atual", suggestedQueuePlaylistName(emptySet()))
+        assertEquals("Fila atual", suggestedQueuePlaylistName(setOf("Outra playlist", "Fila atual (2)")))
+    }
+
+    @Test
+    fun suggestedQueueNameSkipsExistingSuffixes() {
+        assertEquals("Fila atual (2)", suggestedQueuePlaylistName(setOf("Fila atual")))
+        assertEquals(
+            "Fila atual (4)",
+            suggestedQueuePlaylistName(setOf("Fila atual", "Fila atual (2)", "Fila atual (3)", "Outra"))
+        )
+        assertEquals(
+            "Fila atual (2)",
+            suggestedQueuePlaylistName(setOf("Fila atual", "Fila atual (3)"))
+        )
+    }
+
+    @Test
     fun reservedNamesAreFavoritesAndSmartPrefixed() {
         assertTrue(isReservedPlaylistName("♥ Favoritas"))
         assertTrue(isReservedPlaylistName("smart:most"))
