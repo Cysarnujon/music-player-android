@@ -254,6 +254,7 @@ private fun NexusMusicApp() {
     var queueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var originalQueueTracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
+    var librarySelectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     val restoredPlaybackState = remember { PlaybackStateStore.load(context) }
     var restoredPausedPending by remember { mutableStateOf(false) }
     var preservePositionOnNextTransition by remember { mutableStateOf(false) }
@@ -1427,7 +1428,9 @@ private fun NexusMusicApp() {
                     onEditMetadata = { track -> trackToEdit = track; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
                     isPlaying = isPlaying,
-                    onLibraryItemDeleted = refreshAfterItemDeleted
+                    onLibraryItemDeleted = refreshAfterItemDeleted,
+                    selectedTrackIds = librarySelectedTrackIds,
+                    onSelectedTrackIdsChange = { librarySelectedTrackIds = it }
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
@@ -2730,7 +2733,9 @@ private fun CollectionScreen(
     onCollectionRequestConsumed: () -> Unit,
     currentTrackId: Long?,
     isPlaying: Boolean,
-    onLibraryItemDeleted: (() -> Unit)? = null
+    onLibraryItemDeleted: (() -> Unit)? = null,
+    selectedTrackIds: Set<Long>,
+    onSelectedTrackIdsChange: (Set<Long>) -> Unit
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var debouncedSearchQuery by remember { mutableStateOf("") }
@@ -2751,14 +2756,14 @@ private fun CollectionScreen(
     val pagedMusic = musicPagingFlow.collectAsLazyPagingItems()
     var category by rememberSaveable { mutableStateOf("Músicas") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBulkPlaylistDialog by remember { mutableStateOf(false) }
     val selectedTracksForBatch = remember(tracks, selectedTrackIds) {
         tracks.filter { it.id in selectedTrackIds }
     }
     fun toggleTrackSelection(track: MusicTrack) {
-        selectedTrackIds = if (track.id in selectedTrackIds) selectedTrackIds - track.id
-        else selectedTrackIds + track.id
+        onSelectedTrackIdsChange(
+            if (track.id in selectedTrackIds) selectedTrackIds - track.id else selectedTrackIds + track.id
+        )
     }
     // One-shot navigation requests from Home (cards/search results). Applied
     // once and consumed, so re-entering this tab never resurrects stale
@@ -2810,14 +2815,16 @@ private fun CollectionScreen(
     var visibleTrackCount by remember(category, searchQuery, selectedGroup) { mutableIntStateOf(100) }
     val libraryListState = rememberLazyListState()
 
+    var selectionClearPrimed by remember { mutableStateOf(false) }
     LaunchedEffect(category, searchQuery, selectedGroup) {
         visibleTrackCount = 100
-        selectedTrackIds = emptySet()
+        if (selectionClearPrimed) onSelectedTrackIdsChange(emptySet())
+        selectionClearPrimed = true
         libraryListState.scrollToItem(0)
     }
 
     BackHandler(enabled = selectedGroup != null || selectedTrackIds.isNotEmpty()) {
-        if (selectedTrackIds.isNotEmpty()) selectedTrackIds = emptySet()
+        if (selectedTrackIds.isNotEmpty()) onSelectedTrackIdsChange(emptySet())
         else selectedGroup = null
     }
 
@@ -2915,17 +2922,17 @@ private fun CollectionScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("${selectedTrackIds.size} selecionadas", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text("${selectedTracksForBatch.size} selecionadas", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = {
                     selectedTracksForBatch.filter { it.id !in favoriteIds }.forEach(onToggleFavorite)
-                    selectedTrackIds = emptySet()
+                    onSelectedTrackIdsChange(emptySet())
                 }) { Text("Favoritar", color = Accent, fontSize = 11.sp) }
                 TextButton(onClick = { showBulkPlaylistDialog = true }) { Text("Playlist", color = Accent, fontSize = 11.sp) }
                 TextButton(onClick = {
                     selectedTracksForBatch.firstOrNull()?.let { onPlay(it, selectedTracksForBatch) }
-                    selectedTrackIds = emptySet()
+                    onSelectedTrackIdsChange(emptySet())
                 }) { Text("Tocar", color = Accent, fontSize = 11.sp) }
-                IconButton(onClick = { selectedTrackIds = emptySet() }) {
+                IconButton(onClick = { onSelectedTrackIdsChange(emptySet()) }) {
                     Icon(Icons.Rounded.Close, "Cancelar seleção", tint = Color.White)
                 }
             }
@@ -3303,7 +3310,7 @@ private fun CollectionScreen(
                     playlists.keys.forEach { name ->
                         TextButton(onClick = {
                             selectedTracksForBatch.forEach { onAddToPlaylist(name, it) }
-                            selectedTrackIds = emptySet()
+                            onSelectedTrackIdsChange(emptySet())
                             showBulkPlaylistDialog = false
                         }) { Text(name) }
                     }
@@ -3671,6 +3678,7 @@ private fun FullPlayerScreen(
     val duration = track.duration.coerceAtLeast(1L)
     val context = LocalContext.current
     val coverAccent = rememberCoverAccent(track, 256)
+    var showTrackInfo by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
             .background(Background).padding(horizontal = 24.dp, vertical = 18.dp),
@@ -3689,6 +3697,7 @@ private fun FullPlayerScreen(
                     (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite,
                     "Compartilhar" to { shareTrack(context, track) },
                     "Definir como toque" to { setTrackAsRingtone(context, track) },
+                    "Informações" to { showTrackInfo = true },
                     "Letras sincronizadas" to onOpenLyrics,
                     "Equalizador" to onOpenEqualizer,
                     "Áudio espacial" to onOpenSpatialAudio,
@@ -3746,6 +3755,27 @@ private fun FullPlayerScreen(
             }
         }
         Spacer(Modifier.weight(0.8f))
+    }
+    if (showTrackInfo) {
+        AlertDialog(
+            onDismissRequest = { showTrackInfo = false },
+            title = { Text("Informações") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Título: ${track.title}")
+                    Text("Artista: ${track.artist}")
+                    Text("Álbum: ${track.album}")
+                    Text("Gênero: ${track.genre}")
+                    Text("Ano: ${if (track.year > 0) track.year.toString() else "—"}")
+                    Text("Duração: ${formatDuration(track.duration)}")
+                    Text("Pasta: ${track.folder}")
+                    Text("Uri: ${track.uri}", maxLines = 4)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTrackInfo = false }) { Text("Fechar") }
+            }
+        )
     }
 }
 
