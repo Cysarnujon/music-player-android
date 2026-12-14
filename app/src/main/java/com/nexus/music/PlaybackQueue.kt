@@ -298,6 +298,48 @@ internal fun <T> moveInQueue(
 }
 
 /**
+ * Moves the item at [fromIndex] to [toIndex] (standard reorder semantics:
+ * after removal it occupies [toIndex]), adjusting the current index when
+ * the move crosses it; moving the current item itself is allowed here
+ * (unlike the ±1 menu move) and the current index follows to [toIndex].
+ * Returns null for invalid indices; from == to returns an equal result.
+ * With shuffle off, the same move is mirrored in the original order;
+ * with shuffle on the original order stays untouched. Duplicates are
+ * preserved and operated on by index.
+ */
+internal fun <T> moveToIndexInQueue(
+    queue: List<T>,
+    original: List<T>,
+    currentIndex: Int,
+    fromIndex: Int,
+    toIndex: Int,
+    shuffle: Boolean
+): QueueEditResult<T>? {
+    if (fromIndex !in queue.indices || toIndex !in queue.indices) return null
+    if (fromIndex == toIndex) return QueueEditResult(queue, original, currentIndex)
+    val moved = queue[fromIndex]
+    val newQueue = queue.toMutableList().also {
+        it.removeAt(fromIndex)
+        it.add(toIndex, moved)
+    }
+    val newOriginal = if (!shuffle && original.size == queue.size) {
+        original.toMutableList().also {
+            val movedOriginal = it.removeAt(fromIndex)
+            it.add(toIndex, movedOriginal)
+        }
+    } else {
+        original
+    }
+    val newCurrentIndex = when {
+        fromIndex == currentIndex -> toIndex
+        fromIndex < currentIndex && currentIndex <= toIndex -> currentIndex - 1
+        toIndex <= currentIndex && currentIndex < fromIndex -> currentIndex + 1
+        else -> currentIndex
+    }
+    return QueueEditResult(queue = newQueue, original = newOriginal, currentIndex = newCurrentIndex)
+}
+
+/**
  * Keeps only the current track, dropping every other item before and
  * after it. With no valid current item the result is a safe empty edit.
  * The original order collapses to the same single track so unshuffle

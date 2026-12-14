@@ -32,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.snapshotFlow
@@ -66,7 +67,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
@@ -1390,6 +1393,9 @@ private fun NexusMusicApp() {
                     },
                     onMoveInQueue = { index, delta ->
                         moveInQueue(queueTracks, originalQueueTracks, queueIndex, index, delta, shuffleEnabled)?.let { applyQueueEdit(it) }
+                    },
+                    onMoveToIndex = { fromIndex, toIndex ->
+                        moveToIndexInQueue(queueTracks, originalQueueTracks, queueIndex, fromIndex, toIndex, shuffleEnabled)?.let { applyQueueEdit(it) }
                     },
                     onKeepOnlyCurrent = {
                         applyQueueEdit(clearQueueKeepingCurrent(queueTracks, originalQueueTracks, queueIndex))
@@ -3497,6 +3503,7 @@ private fun QueueScreen(
     isPlaying: Boolean,
     onRemoveFromQueue: ((Int) -> Unit)? = null,
     onMoveInQueue: ((Int, Int) -> Unit)? = null,
+    onMoveToIndex: ((Int, Int) -> Unit)? = null,
     onKeepOnlyCurrent: (() -> Unit)? = null,
     onLibraryItemDeleted: (() -> Unit)? = null,
     queueSaveTracks: List<MusicTrack> = emptyList(),
@@ -3506,6 +3513,8 @@ private fun QueueScreen(
     var showSaveQueueDialog by remember { mutableStateOf(false) }
     var saveQueueName by remember { mutableStateOf("") }
     val queueListState = rememberLazyListState()
+    var dragIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val currentQueueIndex = queueTracks.indexOfFirst { it.id == currentTrackId }
     LaunchedEffect(currentTrackId, queueTracks) {
         val currentIndex = queueTracks.indexOfFirst { it.id == currentTrackId }
@@ -3532,13 +3541,55 @@ private fun QueueScreen(
         } else {
             LazyColumn(state = queueListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                 itemsIndexed(queueTracks, key = { index, track -> "queue_${index}_${track.id}" }, contentType = { _, _ -> "track" }) { index, track ->
-                    CollectionTrackRow(
-                        track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying,
-                        onRemoveFromQueue = if (index == currentQueueIndex) null else onRemoveFromQueue?.let { callback -> { callback(index) } },
-                        onMoveUpInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, -1) } },
-                        onMoveDownInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, 1) } },
-                        onLibraryItemDeleted = onLibraryItemDeleted
-                    )
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .zIndex(if (dragIndex == index) 1f else 0f)
+                            .graphicsLayer { translationY = if (dragIndex == index) dragOffsetY else 0f }
+                            .then(
+                                if (onMoveToIndex != null) Modifier.pointerInput(index) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            dragIndex = index
+                                            dragOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetY += dragAmount.y
+                                        },
+                                        onDragEnd = {
+                                            val fromIndex = dragIndex
+                                            if (fromIndex != null) {
+                                                val visibleItems = queueListState.layoutInfo.visibleItemsInfo
+                                                val draggedItem = visibleItems.firstOrNull { it.index == fromIndex }
+                                                val targetIndex = draggedItem?.let { dragged ->
+                                                    val draggedCenter = dragged.offset + dragged.size / 2f + dragOffsetY
+                                                    visibleItems.minByOrNull {
+                                                        kotlin.math.abs((it.offset + it.size / 2f) - draggedCenter)
+                                                    }?.index
+                                                }
+                                                if (targetIndex != null && targetIndex in queueTracks.indices && targetIndex != fromIndex) {
+                                                    onMoveToIndex.invoke(fromIndex, targetIndex)
+                                                }
+                                            }
+                                            dragIndex = null
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            dragIndex = null
+                                            dragOffsetY = 0f
+                                        }
+                                    )
+                                } else Modifier
+                            )
+                    ) {
+                        CollectionTrackRow(
+                            track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying,
+                            onRemoveFromQueue = if (index == currentQueueIndex) null else onRemoveFromQueue?.let { callback -> { callback(index) } },
+                            onMoveUpInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, -1) } },
+                            onMoveDownInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, 1) } },
+                            onLibraryItemDeleted = onLibraryItemDeleted
+                        )
+                    }
                 }
             }
         }

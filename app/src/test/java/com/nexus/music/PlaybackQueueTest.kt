@@ -343,6 +343,113 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun moveToIndexForwardAcrossCurrentShiftsCurrentLeft() {
+        val result = moveToIndexInQueue(
+            queue = listOf("a", "b", "c", "d"),
+            original = listOf("a", "b", "c", "d"),
+            currentIndex = 1,
+            fromIndex = 0,
+            toIndex = 2,
+            shuffle = false
+        )
+
+        assertEquals(listOf("b", "c", "a", "d"), result?.queue)
+        assertEquals(listOf("b", "c", "a", "d"), result?.original)
+        assertEquals(0, result?.currentIndex)
+    }
+
+    @Test
+    fun moveToIndexBackwardAcrossCurrentShiftsCurrentRight() {
+        val result = moveToIndexInQueue(
+            queue = listOf("a", "b", "c", "d"),
+            original = listOf("a", "b", "c", "d"),
+            currentIndex = 2,
+            fromIndex = 3,
+            toIndex = 1,
+            shuffle = false
+        )
+
+        assertEquals(listOf("a", "d", "b", "c"), result?.queue)
+        assertEquals(3, result?.currentIndex)
+    }
+
+    @Test
+    fun moveToIndexCanMoveCurrentItemItself() {
+        val forward = moveToIndexInQueue(
+            queue = listOf("a", "b", "c", "d"),
+            original = listOf("a", "b", "c", "d"),
+            currentIndex = 1,
+            fromIndex = 1,
+            toIndex = 3,
+            shuffle = false
+        )
+        assertEquals(listOf("a", "c", "d", "b"), forward?.queue)
+        assertEquals(3, forward?.currentIndex)
+
+        val backward = moveToIndexInQueue(
+            queue = listOf("a", "b", "c", "d"),
+            original = listOf("a", "b", "c", "d"),
+            currentIndex = 2,
+            fromIndex = 2,
+            toIndex = 0,
+            shuffle = false
+        )
+        assertEquals(listOf("c", "a", "b", "d"), backward?.queue)
+        assertEquals(0, backward?.currentIndex)
+    }
+
+    @Test
+    fun moveToIndexSameIndexReturnsEqualResult() {
+        val queue = listOf("a", "b", "c")
+        val result = moveToIndexInQueue(queue, queue, currentIndex = 1, fromIndex = 1, toIndex = 1, shuffle = false)
+
+        assertEquals(queue, result?.queue)
+        assertEquals(queue, result?.original)
+        assertEquals(1, result?.currentIndex)
+    }
+
+    @Test
+    fun moveToIndexInvalidIndicesAreRejected() {
+        val queue = listOf("a", "b", "c")
+        assertNull(moveToIndexInQueue(queue, queue, currentIndex = 1, fromIndex = -1, toIndex = 0, shuffle = false))
+        assertNull(moveToIndexInQueue(queue, queue, currentIndex = 1, fromIndex = 0, toIndex = 3, shuffle = false))
+        assertNull(moveToIndexInQueue(queue, queue, currentIndex = 1, fromIndex = 3, toIndex = 0, shuffle = false))
+        assertNull(moveToIndexInQueue(emptyList<String>(), emptyList<String>(), currentIndex = -1, fromIndex = 0, toIndex = 0, shuffle = false))
+    }
+
+    @Test
+    fun moveToIndexWithShuffleOnLeavesOriginalUntouched() {
+        val result = moveToIndexInQueue(
+            queue = listOf("c", "a", "b"),
+            original = listOf("a", "b", "c"),
+            currentIndex = 0,
+            fromIndex = 2,
+            toIndex = 0,
+            shuffle = true
+        )
+
+        assertEquals(listOf("b", "c", "a"), result?.queue)
+        assertEquals(listOf("a", "b", "c"), result?.original)
+        assertEquals(1, result?.currentIndex)
+    }
+
+    @Test
+    fun moveToIndexOperatesByIndexWithDuplicates() {
+        val result = moveToIndexInQueue(
+            queue = listOf("a", "b", "a", "c"),
+            original = listOf("a", "b", "a", "c"),
+            currentIndex = 3,
+            fromIndex = 2,
+            toIndex = 0,
+            shuffle = false
+        )
+
+        assertEquals(listOf("a", "a", "b", "c"), result?.queue)
+        assertEquals(listOf("a", "a", "b", "c"), result?.original)
+        assertEquals(3, result?.currentIndex)
+    }
+
+    @Test
     fun removeAndMoveOperateByIndexWithDuplicates() {
         val removed = removeFromQueue(
             queue = listOf("a", "b", "a", "c"),
