@@ -96,7 +96,7 @@ fun MetadataEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var selectedTrack by remember { mutableStateOf<MusicTrack?>(null) }
+    var selectedTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
     var fileName by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf("") }
     var artist by rememberSaveable { mutableStateOf("") }
@@ -161,11 +161,12 @@ fun MetadataEditorScreen(
     // --- Genre-by-artist batch helpers -------------------------------------
     // Target defaults to the primary artist of the loaded track; choosing
     // an artist in the picker overrides it explicitly.
-    fun effectiveGenreArtist(): String = when {
-        genreArtistTarget.isNotBlank() -> genreArtistTarget
-        selectedTrack != null -> ArtistNames.primaryArtistOf(selectedTrack!!)
-        selectedUri != null -> ArtistNames.primaryArtistOf(artist, title)
-        else -> ""
+    fun effectiveGenreArtist(): String {
+        if (genreArtistTarget.isNotBlank()) return genreArtistTarget
+        val selectedTrack = libraryTracks.firstOrNull { it.id == selectedTrackId }
+        if (selectedTrack != null) return ArtistNames.primaryArtistOf(selectedTrack)
+        if (selectedUri != null) return ArtistNames.primaryArtistOf(artist, title)
+        return ""
     }
 
     fun tracksOfGenreArtist(name: String): List<MusicTrack> =
@@ -259,7 +260,7 @@ fun MetadataEditorScreen(
 
     fun loadUri(uri: Uri, knownTrack: MusicTrack? = null) {
         selectedUri = uri
-        selectedTrack = knownTrack
+        selectedTrackId = knownTrack?.id
         busy = true
         status = "Lendo arquivo..."
         scope.launch {
@@ -332,7 +333,7 @@ fun MetadataEditorScreen(
                     Toast.makeText(context, "Formato não suportado para edição de tags.", Toast.LENGTH_LONG).show()
                 } else {
                     selectedUri = null
-                    selectedTrack = null
+                    selectedTrackId = null
                     status = "Não foi possível ler o arquivo: ${error.message ?: "erro desconhecido"}"
                     Toast.makeText(context, "Não foi possível abrir este arquivo.", Toast.LENGTH_LONG).show()
                 }
@@ -683,7 +684,7 @@ fun MetadataEditorScreen(
     fun closeFile() {
         loadedSnapshot = null
         selectedUri = null
-        selectedTrack = null
+        selectedTrackId = null
         fileName = ""
         title = ""; artist = ""; album = ""; genre = ""; year = ""
         albumArtist = ""; composer = ""; track = ""; trackTotal = ""
