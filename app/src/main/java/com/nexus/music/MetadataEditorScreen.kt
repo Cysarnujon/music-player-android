@@ -1,20 +1,22 @@
 package com.nexus.music
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap.CompressFormat
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,55 +26,74 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
-import org.jaudiotagger.audio.mp3.MP3File
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
+import java.io.FileOutputStream
 
+/**
+ * Metadata editor (rewritten simple version).
+ *
+ * Flow: pick a track from the in-app library (or, secondarily, a device file)
+ * -> edit the same tag fields as before -> optional one-tap suggestion
+ * (Deezer/iTunes/MusicBrainz genre, or AI when a key is configured) fills
+ * only empty/generic fields for review -> Salvar goes through the system
+ * write-consent for MediaStore files, writes tags via a temp copy using the
+ * real detected format, rescans and refreshes the library.
+ */
 @Composable
 fun MetadataEditorScreen(
     modifier: Modifier = Modifier,
     initialUri: Uri? = null,
-    onInitialUriConsumed: () -> Unit = {}
+    onInitialUriConsumed: () -> Unit = {},
+    libraryTracks: List<MusicTrack> = emptyList(),
+    initialTrack: MusicTrack? = null,
+    onLibraryModified: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var selectedTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var fileName by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf("") }
     var artist by rememberSaveable { mutableStateOf("") }
@@ -90,13 +111,10 @@ fun MetadataEditorScreen(
     var cover by remember { mutableStateOf<Bitmap?>(null) }
     var coverChanged by rememberSaveable { mutableStateOf(false) }
     var busy by rememberSaveable { mutableStateOf(false) }
-    var status by rememberSaveable { mutableStateOf("Selecione um arquivo MP3 para começar.") }
-    var menuExpanded by rememberSaveable { mutableStateOf(false) }
-    val secrets = remember { AcoustIdSecretsStore(context) }
-    var appKey by remember { mutableStateOf(secrets.read("client")) }
-    var userKey by remember { mutableStateOf(secrets.read("user")) }
-    var recognition by remember { mutableStateOf<MusicRecognitionSuggestion?>(null) }
-    var chosenFields by remember { mutableStateOf(setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")) }
+    var status by rememberSaveable { mutableStateOf("Escolha uma música da biblioteca para começar.") }
+    var showLibraryPicker by remember { mutableStateOf(false) }
+    var libraryQuery by rememberSaveable { mutableStateOf("") }
+    var pendingSaveAfterWriteGrant by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -111,109 +129,120 @@ fun MetadataEditorScreen(
         }
     }
 
-    fun identifyMusic() {
-        val uri = selectedUri ?: return
-        if (appKey.isBlank()) { status = "Informe a chave de aplicação do AcoustID."; return }
+    fun suggestMetadata() {
+        val searchTitle = title.trim()
+        val searchArtist = artist.trim()
+        if (searchTitle.isBlank() && searchArtist.isBlank()) {
+            status = "Informe título ou artista para receber sugestões."
+            Toast.makeText(context, "Informe título ou artista primeiro.", Toast.LENGTH_LONG).show()
+            return
+        }
         busy = true
-        recognition = null
-        status = "Analisando o áudio..."
+        status = "Buscando sugestões…"
         scope.launch {
-            runCatching { MusicRecognitionService.identify(context, uri, appKey.trim(), userKey.trim()) }
-                .onSuccess {
-                    recognition = it
-                    chosenFields = setOf("title", "artist", "album", "year", "genre", "albumArtist", "composer", "track", "trackTotal", "cover")
-                    status = "Música identificada. Confira os campos sugeridos."
+            val applied = mutableListOf<String>()
+            run {
+                val suggestion = runCatching { MetadataLookupService.search(searchTitle, searchArtist).firstOrNull() }.getOrNull()
+                if (suggestion != null) {
+                    if (title.isBlank() && suggestion.title.isNotBlank()) { title = suggestion.title; applied += "título" }
+                    if ((artist.isBlank() || artist == "Artista desconhecido") && suggestion.artist.isNotBlank()) { artist = suggestion.artist; applied += "artista" }
+                    if ((album.isBlank() || album == "Álbum desconhecido") && suggestion.album.isNotBlank()) { album = suggestion.album; applied += "álbum" }
+                    if (year.isBlank() && suggestion.year.isNotBlank()) { year = suggestion.year; applied += "ano" }
+                    if (MetadataLookupService.isGenericGenre(genre) && suggestion.genre.isNotBlank()) { genre = suggestion.genre; applied += "gênero" }
+                    if (cover == null && suggestion.cover != null) { cover = resizeCover(suggestion.cover); coverChanged = true; applied += "capa" }
                 }
-                .onFailure { status = "Falha na identificação: ${it.message ?: "erro desconhecido"}" }
+            }
             busy = false
+            if (applied.isEmpty()) {
+                status = "Nenhuma sugestão útil encontrada. Ajuste título/artista e tente de novo."
+                Toast.makeText(context, "Nenhuma sugestão encontrada.", Toast.LENGTH_LONG).show()
+            } else {
+                status = "Sugestões aplicadas nos campos: ${applied.joinToString(", ")}. Revise e toque em Salvar metadados."
+            }
         }
     }
 
-    fun applyRecognition() {
-        val found = recognition ?: return
-        if ("title" in chosenFields && found.title.isNotBlank()) title = found.title
-        if ("artist" in chosenFields && found.artist.isNotBlank()) artist = found.artist
-        if ("album" in chosenFields && found.album.isNotBlank()) album = found.album
-        if ("year" in chosenFields && found.year.isNotBlank()) year = found.year
-        if ("genre" in chosenFields && found.genre.isNotBlank()) genre = found.genre
-        if ("albumArtist" in chosenFields && found.albumArtist.isNotBlank()) albumArtist = found.albumArtist
-        if ("composer" in chosenFields && found.composer.isNotBlank()) composer = found.composer
-        if ("track" in chosenFields && found.track.isNotBlank()) track = found.track
-        if ("trackTotal" in chosenFields && found.trackTotal.isNotBlank()) trackTotal = found.trackTotal
-        if ("cover" in chosenFields && found.cover != null) { cover = found.cover; coverChanged = true }
-        recognition = null
-        status = "Sugestões aplicadas. Revise e toque em Salvar metadados."
-    }
-
-    fun loadUri(uri: Uri) {
-            selectedUri = uri
-            recognition = null
-            busy = true
-            status = "Lendo arquivo..."
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val name = displayName(context, uri) ?: "audio.mp3"
-                        val temp = copyToCache(context, uri)
-                        try {
-                            val audio = AudioFileIO.read(temp)
-                            require(audio is MP3File) { "Selecione um arquivo MP3." }
-                            val tag = audio.tagOrCreateAndSetDefault
-                            TagValues(name, tag.getFirst(FieldKey.TITLE).orEmpty(),
-                                tag.getFirst(FieldKey.ARTIST).orEmpty(),
-                                tag.getFirst(FieldKey.ALBUM).orEmpty(),
-                                tag.getFirst(FieldKey.GENRE).orEmpty(),
-                                tag.getFirst(FieldKey.YEAR).orEmpty(),
-                                tag.getFirst(FieldKey.ALBUM_ARTIST).orEmpty(),
-                                tag.getFirst(FieldKey.COMPOSER).orEmpty(),
-                                tag.getFirst(FieldKey.TRACK).orEmpty(),
-                                tag.getFirst(FieldKey.TRACK_TOTAL).orEmpty(),
-                                tag.getFirst(FieldKey.DISC_NO).orEmpty(),
-                                tag.getFirst(FieldKey.DISC_TOTAL).orEmpty(),
-                                tag.getFirst(FieldKey.LYRICS).orEmpty(),
-                                tag.getFirst(FieldKey.COMMENT).orEmpty(),
-                                tag.firstArtwork?.binaryData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) })
-                        } finally { temp.delete() }
-                    }
+    fun loadUri(uri: Uri, knownTrack: MusicTrack? = null) {
+        selectedUri = uri
+        selectedTrack = knownTrack
+        busy = true
+        status = "Lendo arquivo..."
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = displayName(context, uri) ?: "audio.mp3"
+                    val temp = copyToCache(context, uri)
+                    try {
+                        val audio = AudioFileIO.read(temp)
+                        val tag = audio.tagOrCreateAndSetDefault
+                        TagValues(name, tag.getFirst(FieldKey.TITLE).orEmpty(),
+                            tag.getFirst(FieldKey.ARTIST).orEmpty(),
+                            tag.getFirst(FieldKey.ALBUM).orEmpty(),
+                            tag.getFirst(FieldKey.GENRE).orEmpty(),
+                            tag.getFirst(FieldKey.YEAR).orEmpty(),
+                            tag.getFirst(FieldKey.ALBUM_ARTIST).orEmpty(),
+                            tag.getFirst(FieldKey.COMPOSER).orEmpty(),
+                            tag.getFirst(FieldKey.TRACK).orEmpty(),
+                            tag.getFirst(FieldKey.TRACK_TOTAL).orEmpty(),
+                            tag.getFirst(FieldKey.DISC_NO).orEmpty(),
+                            tag.getFirst(FieldKey.DISC_TOTAL).orEmpty(),
+                            tag.getFirst(FieldKey.LYRICS).orEmpty(),
+                            tag.getFirst(FieldKey.COMMENT).orEmpty(),
+                            tag.firstArtwork?.binaryData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) })
+                    } finally { temp.delete() }
                 }
-                result.onSuccess {
-                    fileName = it.name
-                    title = it.title
-                    artist = it.artist
-                    album = it.album
-                    genre = it.genre
-                    year = it.year
-                    albumArtist = it.albumArtist
-                    composer = it.composer
-                    track = it.track
-                    trackTotal = it.trackTotal
-                    discNumber = it.discNumber
-                    discTotal = it.discTotal
-                    lyrics = it.lyrics
-                    comment = it.comment
-                    cover = it.cover
-                    coverChanged = false
-                    status = "Arquivo carregado. Faça as alterações e salve."
-                }.onFailure {
-                    selectedUri = null
-                    status = "Não foi possível ler o arquivo: ${it.message ?: "erro desconhecido"}"
-                }
-                busy = false
             }
+            result.onSuccess {
+                fileName = it.name
+                title = it.title
+                artist = it.artist
+                album = it.album
+                genre = it.genre
+                year = it.year
+                albumArtist = it.albumArtist
+                composer = it.composer
+                track = it.track
+                trackTotal = it.trackTotal
+                discNumber = it.discNumber
+                discTotal = it.discTotal
+                lyrics = it.lyrics
+                comment = it.comment
+                cover = it.cover
+                coverChanged = false
+                status = "Arquivo carregado. Faça as alterações e salve."
+            }.onFailure { error ->
+                if (knownTrack != null) {
+                    fileName = knownTrack.title
+                    title = knownTrack.title
+                    artist = knownTrack.artist
+                    album = knownTrack.album
+                    genre = knownTrack.genre
+                    year = if (knownTrack.year > 0) knownTrack.year.toString() else ""
+                    status = "Este formato não pôde ser lido para edição de tags (${error.message ?: "erro desconhecido"}). Os dados da biblioteca foram carregados."
+                    Toast.makeText(context, "Formato não suportado para edição de tags.", Toast.LENGTH_LONG).show()
+                } else {
+                    selectedUri = null
+                    selectedTrack = null
+                    status = "Não foi possível ler o arquivo: ${error.message ?: "erro desconhecido"}"
+                    Toast.makeText(context, "Não foi possível abrir este arquivo.", Toast.LENGTH_LONG).show()
+                }
+            }
+            busy = false
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadUri(uri)
     }
 
-    LaunchedEffect(initialUri) {
+    LaunchedEffect(initialUri, initialTrack) {
         initialUri?.let {
-            loadUri(it)
+            loadUri(it, initialTrack)
             onInitialUriConsumed()
         }
     }
 
-    fun save() {
+    fun doSave() {
         val uri = selectedUri ?: return
         busy = true
         status = "Salvando alterações..."
@@ -223,7 +252,6 @@ fun MetadataEditorScreen(
                     val temp = copyToCache(context, uri)
                     try {
                         val audio = AudioFileIO.read(temp)
-                        require(audio is MP3File) { "O arquivo não é um MP3 válido." }
                         val tag = audio.tagOrCreateAndSetDefault
                         writeField(tag, FieldKey.TITLE, title)
                         writeField(tag, FieldKey.ARTIST, artist)
@@ -255,16 +283,72 @@ fun MetadataEditorScreen(
                             }
                         }
                         audio.commit()
-                        val output = context.contentResolver.openOutputStream(uri, "wt")
-                            ?: error("O provedor do arquivo não permite gravação.")
-                        output.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
+                        writeTempBackToUri(context, uri, temp)
                     } finally { temp.delete() }
                 }
             }
-            status = if (result.isSuccess) "Metadados salvos no arquivo MP3."
-                else "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
+            if (result.isSuccess) {
+                status = "Metadados salvos no arquivo."
+                val savedPath = runCatching {
+                    context.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull()
+                if (savedPath != null) {
+                    MediaScannerConnection.scanFile(context, arrayOf(savedPath), null) { _, _ -> onLibraryModified() }
+                } else {
+                    onLibraryModified()
+                }
+            } else {
+                status = "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
+                Toast.makeText(context, "Falha ao salvar neste formato.", Toast.LENGTH_LONG).show()
+            }
             busy = false
         }
+    }
+
+    val editorWriteRequestLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (pendingSaveAfterWriteGrant) {
+            pendingSaveAfterWriteGrant = false
+            if (result.resultCode == Activity.RESULT_OK) {
+                doSave()
+            } else {
+                status = "Permissão de escrita cancelada. Nada foi alterado."
+                Toast.makeText(context, "Permissão de escrita cancelada.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun save() {
+        val uri = selectedUri ?: return
+        // MediaStore URIs cannot be written with just read permission on
+        // Android 11+: the system asks the user to grant write access first.
+        // Files picked through the system picker already carry that grant.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri.toString().startsWith("content://media/")) {
+            val requested = runCatching {
+                val request = MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
+                pendingSaveAfterWriteGrant = true
+                editorWriteRequestLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                true
+            }.getOrDefault(false)
+            if (!requested) {
+                status = "Não foi possível solicitar permissão de escrita."
+                Toast.makeText(context, "Não foi possível solicitar permissão de escrita.", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            doSave()
+        }
+    }
+
+    fun closeFile() {
+        selectedUri = null
+        selectedTrack = null
+        fileName = ""
+        title = ""; artist = ""; album = ""; genre = ""; year = ""
+        albumArtist = ""; composer = ""; track = ""; trackTotal = ""
+        discNumber = ""; discTotal = ""; lyrics = ""; comment = ""
+        cover = null; coverChanged = false
+        status = "Arquivo fechado. Escolha outra música."
     }
 
     Column(
@@ -273,102 +357,30 @@ fun MetadataEditorScreen(
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Editor de metadados", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("Primeira versão • MP3", color = Color(0xFF9298A5), fontSize = 12.sp)
-            }
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Mais opções", tint = Color.White)
-                }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Selecionar outro MP3") },
-                        onClick = { menuExpanded = false; if (!busy) picker.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*")) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Fechar arquivo") },
-                        onClick = {
-                            menuExpanded = false
-                            if (!busy) {
-                                selectedUri = null
-                                recognition = null
-                                fileName = ""
-                                title = ""; artist = ""; album = ""; genre = ""; year = ""
-                                albumArtist = ""; composer = ""; track = ""; trackTotal = ""
-                                discNumber = ""; discTotal = ""; lyrics = ""; comment = ""
-                                cover = null; coverChanged = false
-                                status = "Arquivo fechado. Selecione outro MP3."
-                            }
-                        },
-                        enabled = !busy && selectedUri != null
-                    )
-                }
-            }
+        Column {
+            Text("Editor de metadados", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("MP3, FLAC, M4A, OGG", color = Color(0xFF9298A5), fontSize = 12.sp)
         }
         Column(
             Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(fileName.ifBlank { "Nenhum arquivo selecionado" }, color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text("Escolha um MP3 pelo seletor do Android. O original só será alterado quando você tocar em Salvar.", color = Color(0xFF9298A5), fontSize = 12.sp)
-            Button(onClick = { picker.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Selecionar arquivo MP3")
+            Text(fileName.ifBlank { "Nenhuma música selecionada" }, color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("Escolha uma música da sua biblioteca ou abra um arquivo do dispositivo. O original só será alterado quando você tocar em Salvar.", color = Color(0xFF9298A5), fontSize = 12.sp)
+            Button(onClick = { showLibraryPicker = true }, enabled = !busy && libraryTracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Text("Escolher da biblioteca")
             }
+            TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Abrir arquivo do dispositivo")
+            }
+            if (selectedUri != null) {
+                TextButton(onClick = { if (!busy) closeFile() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Fechar arquivo")
+                }
+            }
+            Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
         }
         if (selectedUri != null) {
-            Column(
-                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Identificação musical", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                Text("O áudio é analisado no aparelho; somente a impressão digital é consultada online.", color = Color(0xFF9298A5), fontSize = 12.sp)
-                OutlinedTextField(value = appKey, onValueChange = { appKey = it; secrets.write("client", it) },
-                    label = { Text("Chave de aplicação AcoustID") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = userKey, onValueChange = { userKey = it; secrets.write("user", it) },
-                    label = { Text("Chave pessoal AcoustID") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Text("A chave pessoal será obrigatória a partir de 01/01/2027.", color = Color(0xFF9298A5), fontSize = 11.sp)
-                Button(onClick = ::identifyMusic, enabled = !busy && appKey.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                    Text("Identificar e sugerir metadados")
-                }
-            }
-            recognition?.let { found ->
-                val fields = listOf(
-                    "title" to ("Título" to found.title), "artist" to ("Artista" to found.artist),
-                    "album" to ("Álbum" to found.album), "year" to ("Ano" to found.year),
-                    "genre" to ("Gênero" to found.genre), "albumArtist" to ("Artista do álbum" to found.albumArtist),
-                    "composer" to ("Compositor" to found.composer), "track" to ("Número da faixa" to found.track),
-                    "trackTotal" to ("Total de faixas" to found.trackTotal)
-                )
-                Column(Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Correspondência: ${(found.score * 100).toInt()}%", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                    fields.forEach { (key, pair) ->
-                        if (pair.second.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = key in chosenFields, onCheckedChange = { checked ->
-                                chosenFields = if (checked) chosenFields + key else chosenFields - key
-                            })
-                            Column(Modifier.weight(1f)) {
-                                Text(pair.first, color = Color(0xFF9298A5), fontSize = 11.sp)
-                                Text(pair.second, color = Color.White, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                    if (found.cover != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = "cover" in chosenFields, onCheckedChange = { checked ->
-                            chosenFields = if (checked) chosenFields + "cover" else chosenFields - "cover"
-                        })
-                        Text("Aplicar capa encontrada", color = Color.White, fontSize = 13.sp)
-                    }
-                    Button(onClick = ::applyRecognition, enabled = chosenFields.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                        Text("Aplicar campos selecionados")
-                    }
-                }
-            }
-
             Column(
                 Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -401,6 +413,9 @@ fun MetadataEditorScreen(
                 }
                 EditTagArea("Letra da música", lyrics) { lyrics = it }
                 EditTagArea("Comentários", comment) { comment = it }
+                Button(onClick = ::suggestMetadata, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Sugerir metadados")
+                }
                 Button(onClick = ::save, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Salvar metadados")
                 }
@@ -411,9 +426,48 @@ fun MetadataEditorScreen(
                 CircularProgressIndicator(modifier = Modifier.height(22.dp), color = Color(0xFFB6F36B))
                 Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
             }
-        } else Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
+        }
         Spacer(Modifier.height(12.dp))
-        Text("Editor MP3: informações principais, créditos, numeração, letras, comentários e capa. Edição em lote e outros formatos serão adicionados em etapas seguintes.", color = Color(0xFF9298A5), fontSize = 11.sp)
+        Text("Editor de áudio: informações principais, créditos, numeração, letras, comentários e capa.", color = Color(0xFF9298A5), fontSize = 11.sp)
+    }
+
+    if (showLibraryPicker) {
+        AlertDialog(
+            onDismissRequest = { showLibraryPicker = false },
+            title = { Text("Escolher da biblioteca") },
+            text = {
+                Column(Modifier.fillMaxWidth().height(460.dp)) {
+                    OutlinedTextField(value = libraryQuery, onValueChange = { libraryQuery = it }, label = { Text("Buscar título, artista ou álbum") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    val pickerQuery = libraryQuery.trim().lowercase()
+                    val pickerTracks = remember(libraryTracks, pickerQuery) {
+                        if (pickerQuery.isBlank()) libraryTracks.take(100)
+                        else libraryTracks.filter { track -> "${track.title} ${track.artist} ${track.album}".lowercase().contains(pickerQuery) }.take(100)
+                    }
+                    if (pickerTracks.isEmpty()) {
+                        Text(if (libraryTracks.isEmpty()) "Sua biblioteca ainda está carregando…" else "Nenhuma música encontrada.", color = Color(0xFF9298A5), fontSize = 12.sp)
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                            items(pickerTracks, key = { it.id }) { track ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable { showLibraryPicker = false; loadUri(track.uri, track) }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = Color(0xFF9298A5))
+                                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                        Text(track.title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${track.artist} • ${track.album}", color = Color(0xFF9298A5), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLibraryPicker = false }) { Text("Fechar") } }
+        )
     }
 }
 
@@ -443,12 +497,101 @@ private fun displayName(context: Context, uri: Uri): String? {
     }
 }
 
+private fun writeTempBackToUri(context: Context, uri: Uri, temp: File) {
+    // Writing back to a MediaStore URI rejects "wt" (truncate) on some builds
+    // even after the write-consent grant. Try "wt" first; fall back to "w"
+    // (write from offset 0) and then explicitly truncate any leftover tail.
+    var lastError: Exception? = null
+    for (mode in listOf("wt", "w")) {
+        try {
+            val output = context.contentResolver.openOutputStream(uri, mode)
+                ?: throw IllegalStateException("O provedor do arquivo não permite gravação.")
+            output.use { out -> temp.inputStream().use { it.copyTo(out) } }
+            if (mode == "w") {
+                runCatching {
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "w")
+                    if (pfd != null) {
+                        FileOutputStream(pfd.fileDescriptor).use { fos ->
+                            fos.channel.truncate(temp.length())
+                        }
+                        pfd.close()
+                    }
+                    Unit
+                }
+            }
+            return
+        } catch (e: Exception) {
+            lastError = e
+        }
+    }
+    throw lastError ?: IllegalStateException("O provedor do arquivo não permite gravação.")
+}
+
 private fun copyToCache(context: Context, uri: Uri): File {
-    val temp = File.createTempFile("nexus_tag_", ".mp3", context.cacheDir)
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        temp.outputStream().use { output -> input.copyTo(output) }
-    } ?: error("Não foi possível abrir o arquivo selecionado.")
-    return temp
+    // Jaudiotagger detects the format from the file extension, but downloads
+    // often lie about it (Opus/M4A audio saved as ".mp3"). Sniff the real
+    // container from the first bytes first; fall back to name, then MIME.
+    val input = context.contentResolver.openInputStream(uri)?.buffered()
+        ?: error("Não foi possível abrir o arquivo selecionado.")
+    input.use { buffered ->
+        val header = ByteArray(128)
+        buffered.mark(128)
+        var read = 0
+        while (read < header.size) {
+            val count = buffered.read(header, read, header.size - read)
+            if (count == -1) break
+            read += count
+        }
+        buffered.reset()
+        val extension = sniffAudioExtension(header)
+            ?: displayName(context, uri)?.substringAfterLast('.', "")?.lowercase()
+                ?.takeIf { it.matches(Regex("[a-z0-9]{2,5}")) }
+            ?: when (context.contentResolver.getType(uri)) {
+                "audio/flac", "audio/x-flac" -> "flac"
+                "audio/mp4", "audio/x-m4a" -> "m4a"
+                "audio/ogg" -> "ogg"
+                "audio/opus" -> "opus"
+                "audio/wav", "audio/x-wav" -> "wav"
+                else -> "mp3"
+            }
+        val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
+        temp.outputStream().use { output -> buffered.copyTo(output) }
+        // Some files lie about their container (Opus audio saved as .mp3,
+        // AAC frames in an .mp3 name...). If the tag library cannot parse
+        // the sniffed extension, retry reading under the other candidates
+        // and keep the first extension that actually parses.
+        val candidates = (listOf(extension) + listOf("mp3", "ogg", "opus", "flac", "m4a", "wav")).distinct()
+        for (candidate in candidates) {
+            val candidateFile = if (candidate == extension) {
+                temp
+            } else {
+                File(temp.parentFile, temp.nameWithoutExtension + "." + candidate)
+            }
+            if (candidateFile != temp) temp.copyTo(candidateFile, overwrite = true)
+            val readable = runCatching { AudioFileIO.read(candidateFile); true }.getOrDefault(false)
+            if (readable) {
+                if (candidateFile != temp) temp.delete()
+                return candidateFile
+            }
+            if (candidateFile != temp) candidateFile.delete()
+        }
+        return temp
+    }
+}
+
+private fun sniffAudioExtension(header: ByteArray): String? {
+    fun ascii(offset: Int, length: Int): String =
+        if (header.size >= offset + length) String(header, offset, length, Charsets.US_ASCII) else ""
+    return when {
+        ascii(0, 3) == "ID3" -> "mp3"
+        header.size >= 2 && (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xE0) == 0xE0 -> "mp3"
+        ascii(0, 4) == "OggS" -> if (String(header, Charsets.ISO_8859_1).contains("OpusHead")) "opus" else "ogg"
+        ascii(0, 4) == "fLaC" -> "flac"
+        ascii(4, 4) == "ftyp" -> "m4a"
+        ascii(0, 4) == "RIFF" -> "wav"
+        ascii(0, 4) == "FORM" -> "aif"
+        else -> null
+    }
 }
 
 private fun resizeCover(source: Bitmap): Bitmap {
@@ -463,3 +606,4 @@ private fun writeField(tag: Tag, key: FieldKey, value: String) {
     tag.deleteField(key)
     if (value.isNotBlank()) tag.setField(key, value.trim())
 }
+

@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,6 +52,10 @@ data class PlaybackHistoryEntry(
 )
 
 object PlaybackHistoryStore {
+    // Serializes read-modify-write cycles so concurrent calls (e.g. rapid skips)
+    // cannot lose entries when recording moves off the main thread.
+    private val mutex = Mutex()
+
     fun entries(context: Context): List<PlaybackHistoryEntry> {
         val raw = context.getSharedPreferences(EXTRAS_PREFS, Context.MODE_PRIVATE)
             .getString("history", null) ?: return emptyList()
@@ -85,6 +91,19 @@ object PlaybackHistoryStore {
         context.getSharedPreferences(EXTRAS_PREFS, Context.MODE_PRIVATE)
             .edit().putString("history", array.toString()).apply()
     }
+
+    /**
+     * Records [track] and returns the updated history. Parses and rewrites the
+     * stored JSON (up to 1000 entries) on IO under [mutex]; callers on the main
+     * thread previously paid that cost on every track change.
+     */
+    suspend fun recordAndGet(context: Context, track: MusicTrack): List<PlaybackHistoryEntry> =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                record(context, track)
+                entries(context)
+            }
+        }
 
     fun clear(context: Context) {
         context.getSharedPreferences(EXTRAS_PREFS, Context.MODE_PRIVATE)

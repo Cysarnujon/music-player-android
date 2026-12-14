@@ -37,3 +37,17 @@ internal fun <T> selectPlaybackQueue(
         currentIndex = currentIndex
     )
 }
+
+/**
+ * Bounds of the slice of the queue sent to the player around [centerIndex].
+ * Materialising the whole library as Media3 MediaItems (up to ~12k tracks)
+ * on every tap was a visible freeze; only this window is loaded into the
+ * player and it slides as playback approaches its edges.
+ */
+internal fun queueWindowBounds(size: Int, centerIndex: Int, radius: Int): IntRange {
+    if (size <= 0) return IntRange.EMPTY
+    val safeCenter = centerIndex.coerceIn(0, size - 1)
+    val start = (safeCenter - radius).coerceAtLeast(0)
+    val endInclusive = (safeCenter + radius).coerceAtMost(size - 1)
+    return start..endInclusive
+}
