@@ -21,6 +21,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
+@UnstableApi
 object NexusDownloadStore {
     private const val PREFS = "nexus_music_offline_downloads"
     private const val CHANNEL_ID = "nexus_music_downloads"
@@ -200,6 +201,7 @@ object NexusDownloadStore {
     }
 }
 
+@UnstableApi
 data class OfflineTrack(val download: Download, val track: MusicTrack)
 
 enum class DownloadAction {
@@ -207,6 +209,7 @@ enum class DownloadAction {
 }
 
 @OptIn(UnstableApi::class)
+@UnstableApi
 class NexusDownloadService : DownloadService(
     4102,
     DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL
