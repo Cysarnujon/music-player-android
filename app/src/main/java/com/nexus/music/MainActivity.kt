@@ -865,21 +865,25 @@ private fun NexusMusicApp() {
         savePlaylists(context, playlists)
     }
 
-    fun createPlaylist(name: String) {
+    fun createPlaylist(name: String): Boolean {
         val cleanName = name.trim()
         if (cleanName.isNotEmpty() && cleanName !in playlists) {
             playlists = playlists + (cleanName to emptySet())
             savePlaylists(context, playlists)
+            return true
         }
+        return false
     }
 
-    fun renamePlaylist(oldName: String, newName: String) {
+    fun renamePlaylist(oldName: String, newName: String): Boolean {
         val clean = newName.trim()
         if (clean.isNotEmpty() && oldName in playlists && (clean == oldName || clean !in playlists)) {
             playlists = playlists - oldName + (clean to (playlists[oldName] ?: emptySet()))
             savePlaylists(context, playlists)
             if (openedPlaylist == oldName) openedPlaylist = clean
+            return true
         }
+        return false
     }
 
     fun deletePlaylist(name: String) {
@@ -1219,6 +1223,14 @@ private fun NexusMusicApp() {
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Escolha quando o Nexus Music deve pausar a reprodução.")
+                        Text(
+                            when {
+                                sleepTimerJob?.isActive == true -> "Temporizador ativo."
+                                stopAfterCurrent -> "A reprodução para ao terminar esta música."
+                                else -> "Nenhum temporizador ativo."
+                            },
+                            color = Muted, fontSize = 12.sp
+                        )
                         listOf(5, 10, 15, 30, 45, 60).chunked(3).forEach { row ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 row.forEach { minutes ->
@@ -1232,7 +1244,10 @@ private fun NexusMusicApp() {
                         TextButton(onClick = { stopAfterCurrentTrack(); showSleepTimerDialog = false }) {
                             Text("Ao terminar esta música")
                         }
-                        TextButton(onClick = { cancelSleepTimer(); showSleepTimerDialog = false }) {
+                        TextButton(
+                            onClick = { cancelSleepTimer(); showSleepTimerDialog = false },
+                            enabled = sleepTimerJob?.isActive == true || stopAfterCurrent
+                        ) {
                             Text("Cancelar temporizador")
                         }
                     }
@@ -1281,10 +1296,10 @@ private fun PlaylistScreen(
     modifier: Modifier = Modifier,
     tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
     openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
-    onCreatePlaylist: (String) -> Unit, onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
+    onCreatePlaylist: (String) -> Boolean, onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     onToggleFavorite: (MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
-    onRenamePlaylist: (String, String) -> Unit,
+    onRenamePlaylist: (String, String) -> Boolean,
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (String, MusicTrack) -> Unit,
     onImportM3u: () -> Unit,
@@ -1430,7 +1445,12 @@ private fun PlaylistScreen(
         onDismissRequest = { renamingPlaylist = null },
         title = { Text("Renomear playlist") },
         text = { OutlinedTextField(value = renameValue, onValueChange = { renameValue = it }, singleLine = true, label = { Text("Novo nome") }) },
-        confirmButton = { TextButton(onClick = { onRenamePlaylist(renamingPlaylist!!, renameValue); renamingPlaylist = null }) { Text("Salvar") } },
+        confirmButton = {
+            TextButton(onClick = {
+                if (onRenamePlaylist(renamingPlaylist!!, renameValue)) renamingPlaylist = null
+                else Toast.makeText(context, if (renameValue.isBlank()) "Digite um nome para a playlist." else "Já existe uma playlist com esse nome.", Toast.LENGTH_SHORT).show()
+            }) { Text("Salvar") }
+        },
         dismissButton = { TextButton(onClick = { renamingPlaylist = null }) { Text("Cancelar") } }
     )
     if (deleteCandidate != null) AlertDialog(
@@ -1443,7 +1463,12 @@ private fun PlaylistScreen(
     if (showCreate) AlertDialog(
         onDismissRequest = { showCreate = false }, title = { Text("Nova playlist") },
         text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, label = { Text("Nome da playlist") }) },
-        confirmButton = { TextButton(onClick = { onCreatePlaylist(newName); newName = ""; showCreate = false }) { Text("Criar") } },
+        confirmButton = {
+            TextButton(onClick = {
+                if (onCreatePlaylist(newName)) { newName = ""; showCreate = false }
+                else Toast.makeText(context, if (newName.isBlank()) "Digite um nome para a playlist." else "Já existe uma playlist com esse nome.", Toast.LENGTH_SHORT).show()
+            }) { Text("Criar") }
+        },
         dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancelar") } }
     )
 }
@@ -3269,7 +3294,8 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(presets) { preset ->
                     AssistChip(onClick = {
-                        levels = List(bandCount) { index ->
+                        // "Personalizado" é o perfil atual editado pelo usuário: não aplica nem zera bandas.
+                        if (preset != "Personalizado") levels = List(bandCount) { index ->
                             val position = if (bandCount <= 1) 0f else index.toFloat() / (bandCount - 1)
                             val value = when (preset) {
                                 "Bass boost" -> 700f - position * 1100f
