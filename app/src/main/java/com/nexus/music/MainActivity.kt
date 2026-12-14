@@ -1143,6 +1143,7 @@ private fun NexusMusicApp() {
                     playbackSpeed = playbackSpeed,
                     onCycleSpeed = ::cyclePlaybackSpeed,
                     onOpenLyrics = { sideDestination = "Letras" },
+                    onOpenEqualizer = { sideDestination = "Equalizador" },
                     onOpenSleepTimer = { showSleepTimerDialog = true },
                     replayGainEnabled = replayGainEnabled,
                     onToggleReplayGain = { replayGainEnabled = !replayGainEnabled }
@@ -1382,7 +1383,7 @@ private fun PlaylistScreen(
         } else if (effectiveSelectedTracks.isEmpty()) {
             Text(
                 if (smartSelectedTracks != null) "Nenhuma música aqui ainda. Conforme você ouvir, esta lista se atualiza sozinha."
-                else "Esta playlist ainda não tem músicas. Abra Sua coleção e use o botão de adicionar em uma faixa.",
+                else "Esta playlist ainda não tem músicas. Abra a Biblioteca e use o botão de adicionar em uma faixa.",
                 color = Muted, fontSize = 13.sp
             )
         } else {
@@ -2715,7 +2716,7 @@ private fun CollectionScreen(
                 Button(onClick = onRequestPermission) { Text("Permitir acesso") }
             }
             tracks.isEmpty() -> Text(
-                "Nenhuma música encontrada. Adicione arquivos de áudio e atualize Sua coleção.",
+                "Nenhuma música encontrada. Adicione arquivos de áudio e atualize a coleção.",
                 color = Muted, fontSize = 13.sp
             )
             (category == "Músicas" || isUnifiedSearch) && pagedMusic.loadState.refresh is LoadState.Loading -> {
@@ -2844,7 +2845,7 @@ private fun CollectionScreen(
                                     )
                                     CollectionTrackRow(
                                         track, favoriteIds, playlists,
-                                        { selectedTrack -> onPlay(selectedTrack, tracks) },
+                                        { selectedTrack -> onPlay(selectedTrack, displayTracks.ifEmpty { tracks }) },
                                         onToggleFavorite, onAddToPlaylist, onEditMetadata,
                                         track.id == currentTrackId, isPlaying,
                                         selectionMode = selectedTrackIds.isNotEmpty(),
@@ -2925,7 +2926,7 @@ private fun CollectionScreen(
                                 )
                                 CollectionTrackRow(
                                     track, favoriteIds, playlists,
-                                    { selectedTrack -> onPlay(selectedTrack, tracks) },
+                                    { selectedTrack -> onPlay(selectedTrack, displayTracks.ifEmpty { tracks }) },
                                     onToggleFavorite, onAddToPlaylist, onEditMetadata,
                                     track.id == currentTrackId, isPlaying,
                                         selectionMode = selectedTrackIds.isNotEmpty(),
@@ -3371,6 +3372,7 @@ private fun FullPlayerScreen(
     playbackSpeed: Float,
     onCycleSpeed: () -> Unit,
     onOpenLyrics: () -> Unit,
+    onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     replayGainEnabled: Boolean,
     onToggleReplayGain: () -> Unit
@@ -3397,6 +3399,7 @@ private fun FullPlayerScreen(
                     "Compartilhar" to { shareTrack(context, track) },
                     "Definir como toque" to { setTrackAsRingtone(context, track) },
                     "Letras sincronizadas" to onOpenLyrics,
+                    "Equalizador" to onOpenEqualizer,
                     "Velocidade: ${playbackSpeed}x" to onCycleSpeed,
                     "Temporizador de desligamento" to onOpenSleepTimer,
                     (if (replayGainEnabled) "Desativar normalização de volume" else "Ativar ReplayGain") to onToggleReplayGain,
