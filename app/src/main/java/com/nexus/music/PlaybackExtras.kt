@@ -138,6 +138,28 @@ object ReplayGainReader {
         cache.put(track.id, result)
         result
     }
+
+    /** True only when a parseable REPLAYGAIN_TRACK_GAIN tag is readable; the
+     *  gain factor alone (1f) cannot distinguish no-tag from a 0dB/+dB tag. */
+    suspend fun hasReadableGain(context: Context, track: MusicTrack): Boolean = withContext(Dispatchers.IO) {
+        val extension = runCatching {
+            context.contentResolver.query(track.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.substringAfterLast('.', "mp3") else "mp3"
+            } ?: "mp3"
+        }.getOrDefault("mp3").takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
+        val temp = runCatching { File.createTempFile("nexus-gain-check-", ".$extension", context.cacheDir) }.getOrNull()
+            ?: return@withContext false
+        try {
+            context.contentResolver.openInputStream(track.uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                ?: return@withContext false
+            runCatching {
+                val raw = AudioFileIO.read(temp).tag?.getFirst("REPLAYGAIN_TRACK_GAIN").orEmpty()
+                Regex("-?\\d+(?:\\.\\d+)?").find(raw)?.value?.toDoubleOrNull() != null
+            }.getOrDefault(false)
+        } finally {
+            temp.delete()
+        }
+    }
 }
 
 data class LyricLine(val timeMs: Long?, val text: String)

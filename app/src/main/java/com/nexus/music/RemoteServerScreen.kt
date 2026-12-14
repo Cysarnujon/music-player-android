@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -263,7 +264,7 @@ fun RemoteServerScreen(
             listOf("Subsonic/Navidrome", "Jellyfin").forEach { option ->
                 FilterChip(
                     selected = provider == option,
-                    onClick = { provider = option; results = emptyList() },
+                    onClick = { provider = option; results = emptyList(); message = null },
                     label = { Text(option, fontSize = 11.sp) }
                 )
             }
@@ -324,7 +325,10 @@ fun RemoteServerScreen(
                         message = if (it.isEmpty()) "Nenhuma música encontrada." else "${it.size} músicas encontradas."
                         RemoteServerVault.save(context, config)
                     }
-                    .onFailure { message = it.message ?: "Falha ao conectar ao servidor." }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        message = it.message ?: "Falha ao conectar ao servidor."
+                    }
                 loading = false
             }
         }

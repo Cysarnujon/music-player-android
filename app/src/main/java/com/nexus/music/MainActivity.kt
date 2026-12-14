@@ -495,6 +495,10 @@ private fun NexusMusicApp() {
         } else libraryLoading = false
     }
 
+    val refreshAfterItemDeleted: () -> Unit = {
+        coroutineScope.launch { refreshLibrary(forceGenreRefresh = true) }
+    }
+
     fun requestAudioPermission() {
         if (hasAudioPermission(context)) {
             permissionGranted = true
@@ -1327,7 +1331,8 @@ private fun NexusMusicApp() {
                     },
                     onKeepOnlyCurrent = {
                         applyQueueEdit(clearQueueKeepingCurrent(queueTracks, originalQueueTracks, queueIndex))
-                    }
+                    },
+                    onLibraryItemDeleted = refreshAfterItemDeleted
                 )
             } else if (showFullPlayer && currentTrack != null) {
                 FullPlayerScreen(
@@ -1354,7 +1359,19 @@ private fun NexusMusicApp() {
                     onOpenCrossfade = { sideDestination = "Crossfade" },
                     onOpenSleepTimer = { showSleepTimerDialog = true },
                     replayGainEnabled = replayGainEnabled,
-                    onToggleReplayGain = { replayGainEnabled = !replayGainEnabled }
+                    onToggleReplayGain = {
+                        val turningOn = !replayGainEnabled
+                        replayGainEnabled = turningOn
+                        if (turningOn) {
+                            currentTrack?.let { track ->
+                                coroutineScope.launch {
+                                    if (!ReplayGainReader.hasReadableGain(context, track)) {
+                                        Toast.makeText(context, "Esta faixa não tem ReplayGain.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
                 )
             } else saveableStateHolder.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
@@ -1390,7 +1407,8 @@ private fun NexusMusicApp() {
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEdit = track; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
-                    isPlaying = isPlaying
+                    isPlaying = isPlaying,
+                    onLibraryItemDeleted = refreshAfterItemDeleted
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
@@ -2685,7 +2703,8 @@ private fun CollectionScreen(
     collectionRequest: CollectionNavigationRequest?,
     onCollectionRequestConsumed: () -> Unit,
     currentTrackId: Long?,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    onLibraryItemDeleted: (() -> Unit)? = null
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var debouncedSearchQuery by remember { mutableStateOf("") }
@@ -2898,6 +2917,7 @@ private fun CollectionScreen(
                         if (category != item) {
                             category = item
                             selectedGroup = null
+                            searchQuery = ""
                             if (item == "Gêneros") onLoadGenres()
                         }
                     },
@@ -3079,7 +3099,7 @@ private fun CollectionScreen(
                                         track.id == currentTrackId, isPlaying,
                                         selectionMode = selectedTrackIds.isNotEmpty(),
                                         isSelected = track.id in selectedTrackIds,
-                                        onToggleSelection = ::toggleTrackSelection
+                                        onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted
                                     )
                                 }
                             }
@@ -3160,7 +3180,7 @@ private fun CollectionScreen(
                                     track.id == currentTrackId, isPlaying,
                                         selectionMode = selectedTrackIds.isNotEmpty(),
                                         isSelected = track.id in selectedTrackIds,
-                                        onToggleSelection = ::toggleTrackSelection
+                                        onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted
                                 )
                             }
                         }
@@ -3204,7 +3224,7 @@ private fun CollectionScreen(
                                     track.id == currentTrackId, isPlaying,
                                     selectionMode = selectedTrackIds.isNotEmpty(),
                                     isSelected = track.id in selectedTrackIds,
-                                    onToggleSelection = ::toggleTrackSelection
+                                    onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted
                                 )
                                 }
                             }
@@ -3221,7 +3241,7 @@ private fun CollectionScreen(
                                     track.id == currentTrackId, isPlaying,
                                     selectionMode = selectedTrackIds.isNotEmpty(),
                                     isSelected = track.id in selectedTrackIds,
-                                    onToggleSelection = ::toggleTrackSelection
+                                    onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted
                                 )
                             }
                         }
@@ -3280,13 +3300,15 @@ private fun CollectionTrackRow(
     onToggleSelection: (MusicTrack) -> Unit = {},
     onRemoveFromQueue: (() -> Unit)? = null,
     onMoveUpInQueue: (() -> Unit)? = null,
-    onMoveDownInQueue: (() -> Unit)? = null
+    onMoveDownInQueue: (() -> Unit)? = null,
+    onLibraryItemDeleted: (() -> Unit)? = null
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val deleteFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             Toast.makeText(context, "Arquivo excluído. A biblioteca será atualizada.", Toast.LENGTH_SHORT).show()
+            onLibraryItemDeleted?.invoke()
         }
     }
     fun deleteTrackFile() {
@@ -3300,6 +3322,7 @@ private fun CollectionTrackRow(
         } else {
             val deleted = runCatching { context.contentResolver.delete(track.uri, null, null) > 0 }.getOrDefault(false)
             Toast.makeText(context, if (deleted) "Arquivo excluído." else "Exclusão não permitida neste Android para este arquivo.", Toast.LENGTH_LONG).show()
+            if (deleted) onLibraryItemDeleted?.invoke()
         }
     }
     Row(
@@ -3363,7 +3386,8 @@ private fun QueueScreen(
     isPlaying: Boolean,
     onRemoveFromQueue: ((Int) -> Unit)? = null,
     onMoveInQueue: ((Int, Int) -> Unit)? = null,
-    onKeepOnlyCurrent: (() -> Unit)? = null
+    onKeepOnlyCurrent: (() -> Unit)? = null,
+    onLibraryItemDeleted: (() -> Unit)? = null
 ) {
     val queueListState = rememberLazyListState()
     val currentQueueIndex = queueTracks.indexOfFirst { it.id == currentTrackId }
@@ -3388,7 +3412,8 @@ private fun QueueScreen(
                         track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying,
                         onRemoveFromQueue = if (index == currentQueueIndex) null else onRemoveFromQueue?.let { callback -> { callback(index) } },
                         onMoveUpInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, -1) } },
-                        onMoveDownInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, 1) } }
+                        onMoveDownInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, 1) } },
+                        onLibraryItemDeleted = onLibraryItemDeleted
                     )
                 }
             }
