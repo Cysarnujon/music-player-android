@@ -3,16 +3,24 @@ package com.nexus.music
 import android.content.SharedPreferences
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Virtualizer
+import android.net.Uri
+import android.os.Bundle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.session.SessionCommand
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +35,31 @@ import kotlin.math.sin
 
 object PlaybackAudioSession {
     val sessionId = mutableIntStateOf(0)
+}
+
+internal const val WIDGET_NEXT_COMMAND = "com.nexus.music.WIDGET_NEXT"
+
+/**
+ * Latest logical queue published by the Activity (descriptors only, no
+ * prebuilt MediaItems) so the service can resolve a widget "next" tap
+ * against the full queue instead of only the ±250 player window.
+ */
+object PlaybackQueueHolder {
+    data class Descriptor(
+        val id: Long,
+        val uri: String,
+        val title: String,
+        val artist: String
+    )
+
+    data class State(
+        val items: List<Descriptor>,
+        val currentIndex: Int,
+        val currentId: Long?
+    )
+
+    @Volatile
+    var state: State? = null
 }
 
 @OptIn(UnstableApi::class)
@@ -44,6 +77,21 @@ class MusicPlaybackService : MediaSessionService() {
     private var effectsSessionId: Int = 0
     private var equalizerPreferences: SharedPreferences? = null
     private var spatialPreferences: SharedPreferences? = null
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            command: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            runCatching {
+                if (command.customAction == WIDGET_NEXT_COMMAND && controller.packageName == packageName) {
+                    handleWidgetNext()
+                }
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+    }
     private val audioEffectsPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
         if (prefs === equalizerPreferences || prefs === spatialPreferences) {
             runCatching { applyAudioEffects() }
@@ -62,7 +110,9 @@ class MusicPlaybackService : MediaSessionService() {
         val player = buildPlayer(handleAudioFocus = true)
         activePlayer = player
         attachActiveListener(player)
-        mediaSession = MediaSession.Builder(this, player).build()
+        mediaSession = MediaSession.Builder(this, player)
+            .setCallback(sessionCallback)
+            .build()
         equalizerPreferences = getSharedPreferences("nexus_music_equalizer", MODE_PRIVATE)
         spatialPreferences = getSharedPreferences("nexus_music_spatial_audio", MODE_PRIVATE)
         equalizerPreferences?.registerOnSharedPreferenceChangeListener(audioEffectsPrefsListener)
@@ -94,6 +144,13 @@ class MusicPlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (activePlayer !== player) return
+                PlaybackQueueHolder.state?.let { holderState ->
+                    val transitionedId = mediaItem?.mediaId?.toLongOrNull()
+                    val remappedIndex = transitionedId?.let { id -> holderState.items.indexOfFirst { it.id == id } } ?: -1
+                    if (remappedIndex >= 0 && remappedIndex != holderState.currentIndex) {
+                        PlaybackQueueHolder.state = holderState.copy(currentIndex = remappedIndex, currentId = transitionedId)
+                    }
+                }
                 if (transitionInProgress && reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                     crossfadeJob?.cancel()
                 } else if (!transitionInProgress) {
@@ -141,6 +198,67 @@ class MusicPlaybackService : MediaSessionService() {
         runCatching { applyAudioEffects() }
         val metadata = player.currentMediaItem?.mediaMetadata
         MusicWidgetProvider.updateWidgets(this, metadata?.title?.toString(), metadata?.artist?.toString(), player.isPlaying)
+    }
+
+    private fun legacyWidgetNext(player: ExoPlayer) {
+        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+    }
+
+    private fun loadFromHolder(player: ExoPlayer, holder: PlaybackQueueHolder.State, targetIndex: Int) {
+        if (targetIndex !in holder.items.indices) return
+        discardStandby()
+        val wasPlaying = player.playWhenReady
+        val bounds = queueWindowBounds(holder.items.size, targetIndex, 250)
+        val items = bounds.map { index ->
+            val descriptor = holder.items[index]
+            MediaItem.Builder()
+                .setUri(Uri.parse(descriptor.uri))
+                .setMediaId(descriptor.id.toString())
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(descriptor.title).setArtist(descriptor.artist).build())
+                .build()
+        }
+        player.setMediaItems(items, targetIndex - bounds.first, 0L)
+        player.prepare()
+        if (wasPlaying) player.play() else player.pause()
+        PlaybackQueueHolder.state = holder.copy(currentIndex = targetIndex, currentId = holder.items[targetIndex].id)
+    }
+
+    private fun handleWidgetNext() {
+        val player = activePlayer ?: return
+        try {
+            val holder = PlaybackQueueHolder.state
+            val currentMediaId = player.currentMediaItem?.mediaId
+            if (player.mediaItemCount == 0 || holder == null || holder.currentId == null || holder.currentId.toString() != currentMediaId) {
+                legacyWidgetNext(player)
+                return
+            }
+            val firstMediaId = player.getMediaItemAt(0).mediaId.toLongOrNull()
+            val windowStart = firstMediaId?.let { id -> holder.items.indexOfFirst { it.id == id } } ?: -1
+            if (windowStart < 0) {
+                legacyWidgetNext(player)
+                return
+            }
+            val repeatMode = when (player.repeatMode) {
+                Player.REPEAT_MODE_ALL -> "all"
+                Player.REPEAT_MODE_ONE -> "one"
+                else -> "off"
+            }
+            when (val action = resolveManualNext(holder.items.size, holder.currentIndex, windowStart, player.mediaItemCount, repeatMode)) {
+                ManualNextAction.SeekNextInWindow -> player.seekToNextMediaItem()
+                is ManualNextAction.LoadIndex -> loadFromHolder(player, holder, action.index)
+                ManualNextAction.SeekToZero -> {
+                    player.seekTo(0, 0L)
+                    if (windowStart in holder.items.indices) {
+                        PlaybackQueueHolder.state = holder.copy(currentIndex = windowStart, currentId = holder.items[windowStart].id)
+                    }
+                }
+                ManualNextAction.NoOp -> Unit
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { legacyWidgetNext(player) }
+        }
     }
 
     private fun releaseAudioEffects() {

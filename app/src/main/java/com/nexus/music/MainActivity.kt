@@ -574,6 +574,19 @@ private fun NexusMusicApp() {
         return items to (centerIndex.coerceIn(bounds) - bounds.first)
     }
 
+    // Publishes the current logical queue to the service-side holder so a
+    // widget "next" command can resolve against the full queue, not only
+    // the ±250 window. Descriptors only; no MediaItems are stored.
+    fun publishQueueHolder() {
+        PlaybackQueueHolder.state = PlaybackQueueHolder.State(
+            items = queueTracks.map {
+                PlaybackQueueHolder.Descriptor(it.id, it.uri.toString(), it.title, it.artist)
+            },
+            currentIndex = queueIndex,
+            currentId = currentTrack?.id
+        )
+    }
+
     // Snapshot restore (Phase 4): decide cold vs. live session as soon as the
     // library and/or the controller are available. Declared before the
     // autoplay effect below so a cold prepare is gated paused (never played).
@@ -610,6 +623,7 @@ private fun NexusMusicApp() {
             }
             restoredPausedPending = true
         }
+        publishQueueHolder()
         restoredQueueApplied = true
     }
 
@@ -676,6 +690,7 @@ private fun NexusMusicApp() {
                 adoptSessionRepeat()
             }
         }
+        publishQueueHolder()
         restoredPausedPending = false
         restoredQueueApplied = true
         playbackRestorePending = false
@@ -755,6 +770,7 @@ private fun NexusMusicApp() {
                 positionMs = positionMs.coerceAtLeast(0L)
             )
         )
+        publishQueueHolder()
     }
 
     // Applies a queue edit and rebuilds the player window from the full
