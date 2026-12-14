@@ -39,18 +39,24 @@ class ArtistNamesTest {
     }
 
     @Test
-    fun ampersandCommaAndAndSplit() {
+    fun duoAndBandNamesStayTogether() {
+        // Established duos/bands are single artists: "&", "," and "and"
+        // inside a name are part of the act, never separators.
         assertEquals(
-            listOf("Artist A", "Artist B"),
-            ArtistNames.splitArtistField("Artist A & Artist B")
+            listOf("Henrique & Juliano"),
+            ArtistNames.splitArtistField("Henrique & Juliano")
         )
         assertEquals(
-            listOf("Artist A", "Artist B", "Artist C"),
-            ArtistNames.splitArtistField("Artist A, Artist B & Artist C")
+            listOf("Chitãozinho & Xororó"),
+            ArtistNames.splitArtistField("Chitãozinho & Xororó")
         )
         assertEquals(
-            listOf("Artist A", "Artist B"),
-            ArtistNames.splitArtistField("Artist A and Artist B")
+            listOf("Earth, Wind & Fire"),
+            ArtistNames.splitArtistField("Earth, Wind & Fire")
+        )
+        assertEquals(
+            listOf("Simon & Garfunkel"),
+            ArtistNames.splitArtistField("Simon & Garfunkel")
         )
     }
 
@@ -61,7 +67,7 @@ class ArtistNamesTest {
             ArtistNames.splitArtistField("Artist A feat. Artist B feat. Artist C")
         )
         assertEquals(
-            listOf("Artist A", "Artist B", "Artist C"),
+            listOf("Artist A", "Artist B & Artist C"),
             ArtistNames.splitArtistField("Artist A feat. Artist B & Artist C")
         )
     }

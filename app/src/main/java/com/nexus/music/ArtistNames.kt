@@ -3,15 +3,19 @@ package com.nexus.music
 /**
  * Splits credited artist strings into individual artists.
  *
- * Music metadata routinely credits several artists in one field —
- * "Artist A feat. Artist B", "A & B", "A, B", Brazilian "A part. B" — and
+ * Music metadata routinely credits a featured artist inside the main
+ * field — "Artist A feat. Artist B", Brazilian "A part. B" — and
  * featured names also hide in titles ("Song (part. B)", "Song [feat. B]",
  * "Song feat. B"). Grouping by the raw string made a featured artist
  * invisible in artist lists/mixes; these helpers expose every credited
  * name while the original metadata string stays untouched for display.
- * Trade-off: separators are split even inside occasional brand names
- * that contain them ("Earth, Wind & Fire" would split) — collaboration
- * credits are far more common in a local library than such brands.
+ *
+ * Only participation markers (feat./ft./featuring/part.) split. "&", ","
+ * and "and" deliberately do NOT split: they are how established acts are
+ * named — duos like "Henrique & Juliano" or "Chitãozinho & Xororó" and
+ * bands like "Earth, Wind & Fire" are single artists, not two people to
+ * separate. A joint "A & B" collaboration credit therefore stays one
+ * combined artist entry, which is the lesser error for real libraries.
  */
 object ArtistNames {
 
@@ -22,20 +26,15 @@ object ArtistNames {
         RegexOption.IGNORE_CASE
     )
 
-    private val NAME_SEPARATOR = Regex(
-        "\\s*&\\s*|\\s*,\\s*|\\s+and\\s+",
-        RegexOption.IGNORE_CASE
-    )
-
     private val TITLE_FEAT_BRACKET = Regex(
         "[(\\[]\\s*(?:part\\.?|feat\\.?|ft\\.?|featuring|participação(?: especial)?)\\s+([^)\\]]+)[)\\]]",
         RegexOption.IGNORE_CASE
     )
 
+    // One credited name as-is, trimmed. "&"/","/"and" inside it are part
+    // of the act's name (duos and bands), never separators — see above.
     private fun splitNames(part: String): List<String> =
-        part.split(NAME_SEPARATOR)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        listOf(part.trim()).filter { it.isNotEmpty() }
 
     /** Every artist credited in a raw artist field, in credit order. */
     fun splitArtistField(raw: String): List<String> {
