@@ -3346,6 +3346,8 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
         context.getSharedPreferences("nexus_music_equalizer", android.content.Context.MODE_PRIVATE)
     }
     val audioSessionId = PlaybackAudioSession.sessionId.intValue
+    // Temporary effect used only to query bands/frequencies for this editor
+    // screen; playback application is owned by MusicPlaybackService.
     val equalizer = remember(audioSessionId) {
         if (audioSessionId > 0) runCatching {
             android.media.audiofx.Equalizer(0, audioSessionId)
@@ -3355,10 +3357,10 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
     val bandRange = equalizer?.bandLevelRange
     val minLevel = bandRange?.getOrNull(0)?.toFloat() ?: -1500f
     val maxLevel = bandRange?.getOrNull(1)?.toFloat() ?: 1500f
-    var enabled by rememberSaveable {
+    var enabled by remember {
         mutableStateOf(preferences.getBoolean("enabled", false))
     }
-    var levels by rememberSaveable(bandCount) {
+    var levels by remember(bandCount) {
         mutableStateOf(List(bandCount) { index ->
             val storedLevel = preferences.getFloat("band_$index", Float.NaN)
             if (!storedLevel.isNaN()) storedLevel
@@ -3406,20 +3408,6 @@ private fun EqualizerScreen(modifier: Modifier = Modifier) {
             preferences.edit().also { editor ->
                 levels.forEachIndexed { index, level -> editor.putFloat("band_$index", level) }
             }.apply()
-        }
-    }
-
-    LaunchedEffect(equalizer, enabled, levels) {
-        val eq = equalizer ?: return@LaunchedEffect
-        runCatching {
-            val safeRange = eq.bandLevelRange
-            eq.enabled = enabled
-            levels.forEachIndexed { index, level ->
-                if (index < eq.numberOfBands) {
-                    eq.setBandLevel(index.toShort(), level.toInt()
-                        .coerceIn(safeRange[0].toInt(), safeRange[1].toInt()).toShort())
-                }
-            }
         }
     }
 

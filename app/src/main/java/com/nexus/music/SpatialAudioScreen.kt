@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -23,26 +22,22 @@ fun SpatialAudioScreen(modifier: Modifier = Modifier) {
         context.getSharedPreferences("nexus_music_spatial_audio", android.content.Context.MODE_PRIVATE)
     }
     val sessionId = PlaybackAudioSession.sessionId.intValue
+    // Temporary effect used only to query support for this editor screen;
+    // playback application is owned by MusicPlaybackService.
     val virtualizer = remember(sessionId) {
         if (sessionId > 0) runCatching { Virtualizer(0, sessionId) }.getOrNull() else null
     }
     val supported = virtualizer?.strengthSupported == true
-    var enabled by rememberSaveable { mutableStateOf(preferences.getBoolean("enabled", false)) }
-    var strength by rememberSaveable { mutableFloatStateOf(preferences.getInt("strength", 350).toFloat()) }
+    var enabled by remember { mutableStateOf(preferences.getBoolean("enabled", false)) }
+    var strength by remember { mutableFloatStateOf(preferences.getInt("strength", 350).toFloat()) }
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
     val platformSpatializerAvailable = remember {
         Build.VERSION.SDK_INT >= 32 && runCatching {
             audioManager.spatializer.isAvailable
         }.getOrDefault(false)
     }
-    LaunchedEffect(enabled, strength, virtualizer) {
+    LaunchedEffect(enabled, strength) {
         preferences.edit().putBoolean("enabled", enabled).putInt("strength", strength.toInt()).apply()
-        virtualizer?.let { effect ->
-            runCatching {
-                effect.enabled = enabled && supported
-                if (supported) effect.setStrength(strength.toInt().coerceIn(0, 1000).toShort())
-            }
-        }
     }
     DisposableEffect(virtualizer) {
         onDispose { runCatching { virtualizer?.release() } }

@@ -1,5 +1,8 @@
 package com.nexus.music
 
+import android.content.SharedPreferences
+import android.media.audiofx.Equalizer
+import android.media.audiofx.Virtualizer
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -35,6 +38,16 @@ class MusicPlaybackService : MediaSessionService() {
     private var listenerPlayer: ExoPlayer? = null
     private var crossfadeJob: Job? = null
     private var crossfadeLoop: Job? = null
+    private var equalizer: Equalizer? = null
+    private var virtualizer: Virtualizer? = null
+    private var effectsSessionId: Int = 0
+    private var equalizerPreferences: SharedPreferences? = null
+    private var spatialPreferences: SharedPreferences? = null
+    private val audioEffectsPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
+        if (prefs === equalizerPreferences || prefs === spatialPreferences) {
+            runCatching { applyAudioEffects() }
+        }
+    }
     private var transitionInProgress = false
     private var standbyTargetMediaId: String? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -49,6 +62,11 @@ class MusicPlaybackService : MediaSessionService() {
         activePlayer = player
         attachActiveListener(player)
         mediaSession = MediaSession.Builder(this, player).build()
+        equalizerPreferences = getSharedPreferences("nexus_music_equalizer", MODE_PRIVATE)
+        spatialPreferences = getSharedPreferences("nexus_music_spatial_audio", MODE_PRIVATE)
+        equalizerPreferences?.registerOnSharedPreferenceChangeListener(audioEffectsPrefsListener)
+        spatialPreferences?.registerOnSharedPreferenceChangeListener(audioEffectsPrefsListener)
+        applyAudioEffects()
         crossfadeLoop = serviceScope.launch {
             while (isActive) {
                 runCatching { updateCrossfadeState() }
@@ -70,6 +88,7 @@ class MusicPlaybackService : MediaSessionService() {
         val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (activePlayer === player) PlaybackAudioSession.sessionId.intValue = audioSessionId
+                if (activePlayer === player) runCatching { applyAudioEffects() }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -118,8 +137,73 @@ class MusicPlaybackService : MediaSessionService() {
         listenerPlayer = player
         player.addListener(listener)
         PlaybackAudioSession.sessionId.intValue = player.audioSessionId
+        runCatching { applyAudioEffects() }
         val metadata = player.currentMediaItem?.mediaMetadata
         MusicWidgetProvider.updateWidgets(this, metadata?.title?.toString(), metadata?.artist?.toString(), player.isPlaying)
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching { equalizer?.release() }
+        runCatching { virtualizer?.release() }
+        equalizer = null
+        virtualizer = null
+    }
+
+    /**
+     * The service owns the playback effects so EQ/spatial keep applying with
+     * their screens closed. Reads exactly the prefs the screens write;
+     * unavailable effects simply stay null/inactive.
+     */
+    private fun applyAudioEffects() {
+        val player = activePlayer ?: return
+        val sessionId = runCatching { player.audioSessionId }.getOrDefault(0)
+        if (sessionId <= 0) {
+            releaseAudioEffects()
+            effectsSessionId = 0
+            return
+        }
+        if (sessionId != effectsSessionId) {
+            releaseAudioEffects()
+            effectsSessionId = sessionId
+        }
+        if (equalizer == null) {
+            equalizer = runCatching { Equalizer(0, sessionId) }.getOrNull()
+        }
+        if (virtualizer == null) {
+            virtualizer = runCatching { Virtualizer(0, sessionId) }.getOrNull()
+        }
+        equalizer?.let { effect ->
+            runCatching {
+                val prefs = getSharedPreferences("nexus_music_equalizer", MODE_PRIVATE)
+                val safeRange = effect.bandLevelRange
+                if (safeRange.size >= 2) {
+                    effect.enabled = prefs.getBoolean("enabled", false)
+                    for (index in 0 until effect.numberOfBands) {
+                        val level = if (prefs.contains("band_$index")) {
+                            prefs.getFloat("band_$index", 0f)
+                        } else {
+                            runCatching { effect.getBandLevel(index.toShort()).toFloat() }.getOrDefault(0f)
+                        }
+                        effect.setBandLevel(
+                            index.toShort(),
+                            level.toInt().coerceIn(safeRange[0].toInt(), safeRange[1].toInt()).toShort()
+                        )
+                    }
+                }
+            }
+        }
+        virtualizer?.let { effect ->
+            runCatching {
+                val prefs = getSharedPreferences("nexus_music_spatial_audio", MODE_PRIVATE)
+                val supported = effect.strengthSupported
+                effect.enabled = prefs.getBoolean("enabled", false) && supported
+                if (supported) {
+                    effect.setStrength(
+                        prefs.getInt("strength", 350).coerceIn(0, 1000).toShort()
+                    )
+                }
+            }
+        }
     }
 
     private fun updateCrossfadeState() {
@@ -232,6 +316,10 @@ class MusicPlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        equalizerPreferences?.unregisterOnSharedPreferenceChangeListener(audioEffectsPrefsListener)
+        spatialPreferences?.unregisterOnSharedPreferenceChangeListener(audioEffectsPrefsListener)
+        releaseAudioEffects()
+        effectsSessionId = 0
         crossfadeLoop?.cancel()
         crossfadeJob?.cancel()
         discardStandby()
