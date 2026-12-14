@@ -1871,90 +1871,82 @@ private fun HomeScreen(
         val seed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR) + 777L
         tracks.filter { it.id !in heardIds }.shuffled(kotlin.random.Random(seed)).take(20)
     }
-    // Category mixes, date-seeded shuffles derived entirely from the local
-    // library and history. Candidates are collected per category and then
-    // allocated by buildHomeMixes with a global round-robin: no track is
-    // repeated across mixes (the same song is in an artist, album, genre
-    // and decade group at once), and mixes below their minimum size after
-    // de-duplication are dropped. Allocation priority: user playlists
-    // first (most intentional), then artists, albums, genres, decades.
-    val homeMixes = remember(tracks, topArtists, playlists, tracksById, historyEntries) {
+    // Complete category mixes: one mix for EVERY artist, album, genre,
+    // year and user playlist in the library (all of the group's tracks,
+    // daily-seeded shuffle), displayed one shelf per category below. The
+    // same song naturally appears in its artist, album, genre and year
+    // mixes at once; repetition is only prevented inside a single mix
+    // (see buildHomeMixes in HomeMixes.kt). Shelves are ordered by
+    // relevance: groups with more tracks (albums: also play count) first,
+    // years newest first.
+    val homeMixes = remember(tracks, playlists, tracksById, historyEntries) {
         val calendar = Calendar.getInstance()
         val daySeed = calendar.get(Calendar.YEAR) * 372L + calendar.get(Calendar.DAY_OF_YEAR)
         fun seededShuffle(seedPart: String): kotlin.random.Random =
             kotlin.random.Random(daySeed + seedPart.hashCode())
 
-        val artistCandidates = topArtists.take(4).mapNotNull { (artistName, _) ->
-            val list = tracks.filter { it.artist == artistName }
-            if (list.size >= 3) {
+        val artistCandidates = tracks.groupBy { it.artist }.entries
+            .sortedWith(compareByDescending<Map.Entry<String, List<MusicTrack>>> { it.value.size }.thenBy { it.key })
+            .map { (artistName, list) ->
                 MixCandidate(
                     category = MixCategory.ARTISTA,
                     label = "Mix $artistName",
                     sourceTracks = list.shuffled(seededShuffle("artista:$artistName")),
-                    minTracks = 3
+                    minTracks = 1
                 )
-            } else {
-                null
             }
-        }
         val albumPlayCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.let { it.artist to it.album } }.eachCount()
-        val topAlbumKeys = (albumPlayCounts.entries.filter { it.key != null }.sortedByDescending { it.value }.mapNotNull { it.key } +
-            tracks.groupBy { it.artist to it.album }.entries.sortedByDescending { it.value.size }.map { it.key })
-            .distinct().take(3)
-        val albumCandidates = topAlbumKeys.mapNotNull { (artistName, albumName) ->
-            val list = tracks.filter { it.artist == artistName && it.album == albumName }
-            if (list.size >= 2) {
+        val albumCandidates = tracks.groupBy { it.artist to it.album }.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<Pair<String, String>, List<MusicTrack>>> {
+                    albumPlayCounts[it.key] ?: 0
+                }.thenByDescending { it.value.size }.thenBy { it.key.second }
+            )
+            .map { (artistAndAlbum, list) ->
+                val (artistName, albumName) = artistAndAlbum
                 MixCandidate(
                     category = MixCategory.ALBUM,
                     label = albumName,
                     subtitle = artistName,
                     sourceTracks = list.shuffled(seededShuffle("album:$artistName:$albumName")),
-                    minTracks = 2
+                    minTracks = 1
                 )
-            } else {
-                null
             }
-        }
         val genreCandidates = tracks.groupBy { it.genre }.entries
-            .filter { (genreName, list) -> genreName.isNotBlank() && !genreName.equals("Gênero não informado", ignoreCase = true) && list.size >= 3 }
-            .sortedByDescending { it.value.size }.take(4)
+            .sortedWith(compareByDescending<Map.Entry<String, List<MusicTrack>>> { it.value.size }.thenBy { it.key })
             .map { (genreName, list) ->
                 MixCandidate(
                     category = MixCategory.GENERO,
                     label = "Mix $genreName",
                     sourceTracks = list.shuffled(seededShuffle("genero:$genreName")),
-                    minTracks = 3
+                    minTracks = 1
                 )
             }
-        val decadeCandidates = tracks.filter { it.year > 0 }.groupBy { (it.year / 10) * 10 }.entries
-            .filter { it.value.size >= 10 }
-            .sortedByDescending { it.value.size }.take(3)
-            .map { (decade, list) ->
+        val yearCandidates = tracks.filter { it.year > 0 }.groupBy { it.year }.entries
+            .sortedByDescending { it.key }
+            .map { (year, list) ->
                 MixCandidate(
-                    category = MixCategory.DECADA,
-                    label = "Anos $decade",
-                    sourceTracks = list.shuffled(seededShuffle("decada:$decade")),
-                    minTracks = 5
+                    category = MixCategory.ANO,
+                    label = year.toString(),
+                    sourceTracks = list.shuffled(seededShuffle("ano:$year")),
+                    minTracks = 1
                 )
             }
-        val playlistCandidates = playlists.entries.take(5).mapNotNull { (name, ids) ->
+        val playlistCandidates = playlists.entries.mapNotNull { (name, ids) ->
             val list = ids.mapNotNull { tracksById[it] }
-            if (list.size >= 2) {
+            if (list.isNotEmpty()) {
                 MixCandidate(
                     category = MixCategory.PLAYLIST,
                     label = "Mix $name",
                     sourceTracks = list.shuffled(seededShuffle("playlist:$name")),
-                    minTracks = 2
+                    minTracks = 1
                 )
             } else {
                 null
             }
         }
-        // Display order is by category (see the shelves below); allocation
-        // runs playlists-first so user-curated groups win contested tracks.
         buildHomeMixes(
-            candidates = playlistCandidates + artistCandidates + albumCandidates + genreCandidates + decadeCandidates,
-            maxPerMix = 30
+            candidates = artistCandidates + albumCandidates + genreCandidates + yearCandidates + playlistCandidates
         )
     }
 
@@ -2240,8 +2232,8 @@ private fun HomeScreen(
             }
         }
         // One shelf per mix category, in display order: artists, albums,
-        // genres, decades, playlists. Tracks never repeat across mixes
-        // (see buildHomeMixes in HomeMixes.kt).
+        // genres, years, playlists — each with every group in the library.
+        // Repetition is prevented inside each mix (see HomeMixes.kt).
         MixCategory.entries.forEach { category ->
             val categoryMixes = homeMixes.filter { it.category == category }
             if (categoryMixes.isNotEmpty()) {
@@ -2249,7 +2241,7 @@ private fun HomeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(category.shelfTitle, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(categoryMixes, key = { it.label }) { mix ->
+                            items(categoryMixes, key = { "${it.subtitle}|${it.label}" }) { mix ->
                                 Column(Modifier.width(140.dp).clickable { mix.tracks.firstOrNull()?.let { onPlay(it, mix.tracks) } }) {
                                     TrackArtwork(mix.tracks.first(), Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.AutoAwesome, maxDimension = 256)
                                     Spacer(Modifier.height(8.dp))

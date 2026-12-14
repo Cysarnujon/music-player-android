@@ -2,16 +2,20 @@ package com.nexus.music
 
 /**
  * Home category mixes: one shelf per category (artists, albums, genres,
- * decades, playlists) instead of a single mixed row, and a global
- * round-robin allocation so no track appears in two mixes (or twice in
- * the same mix) even when the underlying groups overlap — a song belongs
- * to an artist, an album, a genre and a decade at the same time.
+ * years, playlists) with a complete mix for EVERY group in the library —
+ * each artist, album, genre and year present in the collection, plus every
+ * user playlist. A mix holds all tracks of its group (daily-seeded shuffle
+ * applied by the caller), de-duplicated within the mix.
+ *
+ * Cross-category repeats are inherent to completeness: a song is in its
+ * artist, album, genre and year groups at the same time, so it appears in
+ * each of those mixes. What never repeats is inside a single mix.
  */
 enum class MixCategory(val shelfTitle: String) {
     ARTISTA("Mixes de artistas"),
     ALBUM("Mixes de álbuns"),
     GENERO("Mixes de gêneros"),
-    DECADA("Mixes por década"),
+    ANO("Mixes por ano"),
     PLAYLIST("Mixes de playlists")
 }
 
@@ -24,7 +28,7 @@ data class MixCandidate(
     val minTracks: Int
 )
 
-/** A mix after allocation: tracks are unique across all mixes. */
+/** A mix after de-duplication: no track repeated inside it. */
 data class HomeMix(
     val category: MixCategory,
     val label: String,
@@ -32,58 +36,20 @@ data class HomeMix(
     val tracks: List<MusicTrack>
 )
 
-/**
- * Round-robin allocation across [candidateSources] (in priority order):
- * in each round every mix takes its next still-unused track, so contested
- * tracks (same song in several groups) go to the earliest mix of the
- * round and no mix starves the others. Returns one aligned list per
- * candidate (possibly empty), each capped at [maxPerMix] and preserving
- * the source order. Generic over the track type for unit testing.
- */
-fun <T> allocateMixTracks(
-    candidateSources: List<List<T>>,
-    trackId: (T) -> Long,
-    maxPerMix: Int
-): List<List<T>> {
-    val usedIds = mutableSetOf<Long>()
-    val results = List(candidateSources.size) { mutableListOf<T>() }
-    val cursors = IntArray(candidateSources.size)
-    var progressed = true
-    while (progressed) {
-        progressed = false
-        for (index in candidateSources.indices) {
-            if (results[index].size >= maxPerMix) continue
-            val source = candidateSources[index]
-            while (cursors[index] < source.size && trackId(source[cursors[index]]) in usedIds) {
-                cursors[index]++
-            }
-            if (cursors[index] < source.size) {
-                val track = source[cursors[index]++]
-                usedIds += trackId(track)
-                results[index] += track
-                progressed = true
-            }
-        }
-    }
-    return results
-}
+/** First occurrence per track id, order preserved. Generic for unit tests. */
+fun <T> distinctTracksById(tracks: List<T>, trackId: (T) -> Long): List<T> =
+    tracks.distinctBy(trackId)
 
 /**
- * Allocates [candidates] globally without repeated tracks and drops the
- * mixes that end up below their [MixCandidate.minTracks] after
- * de-duplication, instead of showing starved mixes.
+ * Builds one complete mix per candidate, dropping candidates below their
+ * [MixCandidate.minTracks] after in-mix de-duplication.
  */
-fun buildHomeMixes(candidates: List<MixCandidate>, maxPerMix: Int = 30): List<HomeMix> {
-    val allocated = allocateMixTracks(
-        candidateSources = candidates.map { it.sourceTracks },
-        trackId = { it.id },
-        maxPerMix = maxPerMix
-    )
-    return candidates.zip(allocated).mapNotNull { (candidate, tracks) ->
+fun buildHomeMixes(candidates: List<MixCandidate>): List<HomeMix> =
+    candidates.mapNotNull { candidate ->
+        val tracks = distinctTracksById(candidate.sourceTracks) { it.id }
         if (tracks.size >= candidate.minTracks) {
             HomeMix(candidate.category, candidate.label, candidate.subtitle, tracks)
         } else {
             null
         }
     }
-}
