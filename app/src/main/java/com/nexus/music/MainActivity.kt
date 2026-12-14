@@ -433,7 +433,7 @@ private fun NexusMusicApp() {
     ) { uri ->
         val playlistName = pendingM3uExportName
         if (uri != null && playlistName != null) coroutineScope.launch(Dispatchers.IO) {
-            val ids = if (playlistName == "♥ Favoritas") favoriteIds else playlists[playlistName] ?: emptySet()
+            val ids = if (playlistName == "♥ Favoritas") favoriteIds else playlists[playlistName] ?: emptyList()
             val tracksById = tracks.associateBy { it.id }
             val orderedTracks = ids.mapNotNull { tracksById[it] }
             runCatching {
@@ -459,9 +459,13 @@ private fun NexusMusicApp() {
             }.getOrNull()?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Playlist importada"
             withContext(Dispatchers.Main) {
                 if (imported.isNotEmpty()) {
-                    playlists = playlists + (fileName to imported.map { it.id }.toCollection(LinkedHashSet()))
-                    savePlaylists(context, playlists)
-                    Toast.makeText(context, "${imported.size} músicas importadas.", Toast.LENGTH_LONG).show()
+                    if (isReservedPlaylistName(fileName)) {
+                        Toast.makeText(context, "Esse nome é reservado.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        playlists = playlists + (fileName to imported.map { it.id })
+                        savePlaylists(context, playlists)
+                        Toast.makeText(context, "${imported.size} músicas importadas.", Toast.LENGTH_LONG).show()
+                    }
                 } else Toast.makeText(context, "Não foram encontradas músicas locais correspondentes no M3U.", Toast.LENGTH_LONG).show()
             }
         }
@@ -1080,14 +1084,14 @@ private fun NexusMusicApp() {
     }
 
     fun addToPlaylist(name: String, track: MusicTrack) {
-        playlists = playlists + (name to ((playlists[name] ?: emptySet()) + track.id))
+        playlists = playlists + (name to appendIfAbsent(playlists[name] ?: emptyList(), track.id))
         savePlaylists(context, playlists)
     }
 
     fun createPlaylist(name: String): Boolean {
         val cleanName = name.trim()
-        if (cleanName.isNotEmpty() && cleanName !in playlists) {
-            playlists = playlists + (cleanName to emptySet())
+        if (cleanName.isNotEmpty() && cleanName !in playlists && !isReservedPlaylistName(cleanName)) {
+            playlists = playlists + (cleanName to emptyList())
             savePlaylists(context, playlists)
             return true
         }
@@ -1096,8 +1100,8 @@ private fun NexusMusicApp() {
 
     fun renamePlaylist(oldName: String, newName: String): Boolean {
         val clean = newName.trim()
-        if (clean.isNotEmpty() && oldName in playlists && (clean == oldName || clean !in playlists)) {
-            playlists = playlists - oldName + (clean to (playlists[oldName] ?: emptySet()))
+        if (clean.isNotEmpty() && oldName in playlists && (clean == oldName || (clean !in playlists && !isReservedPlaylistName(clean)))) {
+            playlists = playlists - oldName + (clean to (playlists[oldName] ?: emptyList()))
             savePlaylists(context, playlists)
             if (openedPlaylist == oldName) openedPlaylist = clean
             return true
@@ -1112,7 +1116,7 @@ private fun NexusMusicApp() {
     }
 
     fun removeFromPlaylist(name: String, track: MusicTrack) {
-        playlists = playlists + (name to ((playlists[name] ?: emptySet()) - track.id))
+        playlists = playlists + (name to removeAllOccurrences(playlists[name] ?: emptyList(), track.id))
         savePlaylists(context, playlists)
     }
 
@@ -1527,31 +1531,26 @@ private fun saveIds(context: android.content.Context, key: String, ids: Set<Long
         .edit().putStringSet(key, ids.map { it.toString() }.toSet()).apply()
 }
 
-private fun loadSavedPlaylists(context: android.content.Context): Map<String, Set<Long>> {
-    val raw = context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString("playlists", null) ?: return emptyMap()
-    return runCatching {
-        val json = JSONObject(raw)
-        json.keys().asSequence().associateWith { name ->
-            val array = json.getJSONArray(name)
-            (0 until array.length()).mapNotNull { array.optLong(it).takeIf { id -> id > 0L } }.toSet()
-        }
-    }.getOrDefault(emptyMap())
+private fun loadSavedPlaylists(context: android.content.Context): Map<String, List<Long>> {
+    val preferences = context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE)
+    val raw = preferences.getString("playlists", null) ?: return emptyMap()
+    val decoded = PlaylistCodec.decode(raw)
+    if (decoded != null) return decoded
+    if (!preferences.contains("playlists_corrupt_backup")) {
+        preferences.edit().putString("playlists_corrupt_backup", raw).commit()
+    }
+    return emptyMap()
 }
 
-private fun savePlaylists(context: android.content.Context, playlists: Map<String, Set<Long>>) {
-    val json = JSONObject()
-    playlists.forEach { (name, ids) ->
-        val array = JSONArray()
-        ids.forEach { id -> array.put(id) }
-        json.put(name, array)
-    }
-    context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("playlists", json.toString()).apply()
+private fun savePlaylists(context: android.content.Context, playlists: Map<String, List<Long>>) {
+    context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE)
+        .edit().putString("playlists", PlaylistCodec.encode(playlists)).apply()
 }
 
 @Composable
 private fun PlaylistScreen(
     modifier: Modifier = Modifier,
-    tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
+    tracks: List<MusicTrack>, favoriteIds: Set<Long>, playlists: Map<String, List<Long>>,
     openedPlaylist: String?, onOpenPlaylist: (String?) -> Unit, onBack: () -> Unit,
     onCreatePlaylist: (String) -> Boolean, onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     onToggleFavorite: (MusicTrack) -> Unit,
@@ -1572,7 +1571,7 @@ private fun PlaylistScreen(
     var renameValue by remember { mutableStateOf("") }
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
     val isFavorites = openedPlaylist == "♥ Favoritas"
-    val selectedIds = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptySet() else emptySet()
+    val selectedIds: Iterable<Long> = if (isFavorites) favoriteIds else if (openedPlaylist != null) playlists[openedPlaylist] ?: emptyList() else emptyList()
     val tracksById = remember(tracks) { tracks.associateBy { it.id } }
     val selectedTracks = remember(selectedIds, tracksById) { selectedIds.mapNotNull { tracksById[it] } }
     // Smart playlists derived from history/library (Pulsar-style), keyed by
@@ -1665,7 +1664,7 @@ private fun PlaylistScreen(
                 state = playlistListState,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(effectiveSelectedTracks.take(visiblePlaylistTracks), key = { it.id }) { track ->
+                itemsIndexed(effectiveSelectedTracks.take(visiblePlaylistTracks), key = { index, track -> "playlist_${index}_${track.id}" }) { _, track ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) AccentTint else Color.Transparent).border(1.dp, if (track.id == currentTrackId) AccentBorder else Hairline, RoundedCornerShape(14.dp)).clickable { onPlay(track, effectiveSelectedTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (track.id == currentTrackId) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -1705,7 +1704,11 @@ private fun PlaylistScreen(
         confirmButton = {
             TextButton(onClick = {
                 if (onRenamePlaylist(renamingPlaylist!!, renameValue)) renamingPlaylist = null
-                else Toast.makeText(context, if (renameValue.isBlank()) "Digite um nome para a playlist." else "Já existe uma playlist com esse nome.", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(context, when {
+                    renameValue.isBlank() -> "Digite um nome para a playlist."
+                    isReservedPlaylistName(renameValue.trim()) -> "Esse nome é reservado."
+                    else -> "Já existe uma playlist com esse nome."
+                }, Toast.LENGTH_SHORT).show()
             }) { Text("Salvar") }
         },
         dismissButton = { TextButton(onClick = { renamingPlaylist = null }) { Text("Cancelar") } }
@@ -1723,7 +1726,11 @@ private fun PlaylistScreen(
         confirmButton = {
             TextButton(onClick = {
                 if (onCreatePlaylist(newName)) { newName = ""; showCreate = false }
-                else Toast.makeText(context, if (newName.isBlank()) "Digite um nome para a playlist." else "Já existe uma playlist com esse nome.", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(context, when {
+                    newName.isBlank() -> "Digite um nome para a playlist."
+                    isReservedPlaylistName(newName.trim()) -> "Esse nome é reservado."
+                    else -> "Já existe uma playlist com esse nome."
+                }, Toast.LENGTH_SHORT).show()
             }) { Text("Criar") }
         },
         dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancelar") } }
@@ -2014,7 +2021,7 @@ private fun HomeScreen(
     modifier: Modifier = Modifier,
     tracks: List<MusicTrack>,
     musicDao: MusicTrackDao,
-    playlists: Map<String, Set<Long>>,
+    playlists: Map<String, List<Long>>,
     currentTrack: MusicTrack?,
     historyEntries: List<PlaybackHistoryEntry>,
     favoriteIds: Set<Long>,
@@ -2734,7 +2741,7 @@ private fun CollectionScreen(
     onRequestPermission: () -> Unit,
     onLoadGenres: () -> Unit,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
-    favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
+    favoriteIds: Set<Long>, playlists: Map<String, List<Long>>,
     onToggleFavorite: (MusicTrack) -> Unit, onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
     collectionRequest: CollectionNavigationRequest?,
@@ -3332,7 +3339,7 @@ private fun CollectionScreen(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CollectionTrackRow(
-    track: MusicTrack, favoriteIds: Set<Long>, playlists: Map<String, Set<Long>>,
+    track: MusicTrack, favoriteIds: Set<Long>, playlists: Map<String, List<Long>>,
     onPlay: (MusicTrack) -> Unit, onToggleFavorite: (MusicTrack) -> Unit,
     onAddToPlaylist: (String, MusicTrack) -> Unit, onEditMetadata: (MusicTrack) -> Unit,
     isCurrentTrack: Boolean = false, isPlaying: Boolean = false,
@@ -3418,7 +3425,7 @@ private fun QueueScreen(
     modifier: Modifier,
     queueTracks: List<MusicTrack>,
     favoriteIds: Set<Long>,
-    playlists: Map<String, Set<Long>>,
+    playlists: Map<String, List<Long>>,
     onPlay: (MusicTrack) -> Unit,
     onToggleFavorite: (MusicTrack) -> Unit,
     onAddToPlaylist: (String, MusicTrack) -> Unit,

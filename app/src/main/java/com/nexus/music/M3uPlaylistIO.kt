@@ -37,7 +37,7 @@ object M3uPlaylistIO {
         val entries = raw.filter { it.isNotBlank() && !it.trimStart().startsWith("#") }
         val byUri = library.associateBy { it.uri.toString() }
         val byId = library.associateBy { it.id }
-        val resolved = LinkedHashMap<Long, MusicTrack>()
+        val resolved = mutableListOf<MusicTrack>()
         entries.forEach { entry ->
             val candidate = entry.trim()
             val track = byUri[candidate] ?: runCatching {
@@ -50,8 +50,8 @@ object M3uPlaylistIO {
                 )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
                 id?.let(byId::get)
             }.getOrNull()
-            if (track != null && !resolved.containsKey(track.id)) resolved[track.id] = track
+            if (track != null) resolved.add(track)
         }
-        return resolved.values.toList()
+        return resolved
     }
 }
