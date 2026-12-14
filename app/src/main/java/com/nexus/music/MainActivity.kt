@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -255,6 +256,7 @@ private fun NexusMusicApp() {
     var queueIndex by remember { mutableIntStateOf(-1) }
     val restoredPlaybackState = remember { PlaybackStateStore.load(context) }
     var restoredPausedPending by remember { mutableStateOf(false) }
+    var preservePositionOnNextTransition by remember { mutableStateOf(false) }
     var playbackRestorePending by remember { mutableStateOf(restoredPlaybackState != null) }
     var restoredQueueApplied by remember { mutableStateOf(false) }
     var shuffleEnabled by remember { mutableStateOf(restoredPlaybackState?.shuffle ?: false) }
@@ -752,6 +754,29 @@ private fun NexusMusicApp() {
         )
     }
 
+    // Applies a queue edit and rebuilds the player window from the full
+    // logical queue, preserving current track, in-track position and
+    // play/pause state (same setMediaItems+prepare pattern as window slide).
+    fun applyQueueEdit(edit: QueueEditResult<MusicTrack>) {
+        val controller = player
+        val resumePosition = controller?.currentPosition?.coerceAtLeast(0L) ?: playbackPosition
+        val wasPlaying = controller?.playWhenReady == true
+        queueTracks = edit.queue
+        originalQueueTracks = edit.original
+        queueIndex = edit.currentIndex
+        currentTrack = edit.queue.getOrNull(edit.currentIndex)
+        playbackPosition = resumePosition
+        persistPlaybackSnapshot(resumePosition)
+        currentTrack?.let { PlaybackStateStore.savePosition(context, it.id, resumePosition) }
+        controller?.let {
+            preservePositionOnNextTransition = true
+            val (windowItems, windowIndex) = windowedMediaItems(queueIndex)
+            it.setMediaItems(windowItems, windowIndex, resumePosition)
+            it.prepare()
+            if (wasPlaying) it.play() else it.pause()
+        }
+    }
+
     fun recordHistory(track: MusicTrack) {
         coroutineScope.launch {
             historyEntries = PlaybackHistoryStore.recordAndGet(context, track)
@@ -929,12 +954,15 @@ private fun NexusMusicApp() {
                         applyTrackGain(transitionedTrack)
                         if (trackChanged) {
                             playbackPosition = 0L
+                            preservePositionOnNextTransition = false
                             persistPlaybackSnapshot(0L)
                             PlaybackStateStore.savePosition(context, transitionedTrack.id, 0L)
-                        } else if (restoredPausedPending) {
+                        } else if (restoredPausedPending || preservePositionOnNextTransition) {
                             // Transition from preparing the restored paused
-                            // window for this same track: keep its position.
+                            // window (or a queue-edit rebuild) for this same
+                            // track: keep its position.
                             restoredPausedPending = false
+                            preservePositionOnNextTransition = false
                         } else {
                             playbackPosition = 0L
                         }
@@ -1290,7 +1318,16 @@ private fun NexusMusicApp() {
                     onAddToPlaylist = ::addToPlaylist,
                     onEditMetadata = { track -> trackToEdit = track; sideDestination = null; navigateToTab("Editor") },
                     currentTrackId = currentTrack?.id,
-                    isPlaying = isPlaying
+                    isPlaying = isPlaying,
+                    onRemoveFromQueue = { index ->
+                        removeFromQueue(queueTracks, originalQueueTracks, queueIndex, index)?.let { applyQueueEdit(it) }
+                    },
+                    onMoveInQueue = { index, delta ->
+                        moveInQueue(queueTracks, originalQueueTracks, queueIndex, index, delta, shuffleEnabled)?.let { applyQueueEdit(it) }
+                    },
+                    onKeepOnlyCurrent = {
+                        applyQueueEdit(clearQueueKeepingCurrent(queueTracks, originalQueueTracks, queueIndex))
+                    }
                 )
             } else if (showFullPlayer && currentTrack != null) {
                 FullPlayerScreen(
@@ -3240,7 +3277,10 @@ private fun CollectionTrackRow(
     isCurrentTrack: Boolean = false, isPlaying: Boolean = false,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
-    onToggleSelection: (MusicTrack) -> Unit = {}
+    onToggleSelection: (MusicTrack) -> Unit = {},
+    onRemoveFromQueue: (() -> Unit)? = null,
+    onMoveUpInQueue: (() -> Unit)? = null,
+    onMoveDownInQueue: (() -> Unit)? = null
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -3287,15 +3327,20 @@ private fun CollectionTrackRow(
         } else {
             Text(formatDuration(track.duration), color = Muted, fontSize = 10.sp)
         }
-        OverflowActionsMenu(actions = listOf(
-            "Reproduzir agora" to { onPlay(track) },
-            "Editar metadados" to { onEditMetadata(track) },
-            (if (track.id in favoriteIds) "Remover dos favoritos" else "Adicionar aos favoritos") to { onToggleFavorite(track) },
-            "Compartilhar" to { shareTrack(context, track) },
-            "Definir como toque" to { setTrackAsRingtone(context, track) },
-            "Excluir arquivo" to { deleteTrackFile() },
-            "Adicionar à playlist" to { showAddDialog = true }
-        ))
+        OverflowActionsMenu(actions = buildList {
+            add("Reproduzir agora" to { onPlay(track) })
+            add("Editar metadados" to { onEditMetadata(track) })
+            add((if (track.id in favoriteIds) "Remover dos favoritos" else "Adicionar aos favoritos") to { onToggleFavorite(track) })
+            add("Compartilhar" to { shareTrack(context, track) })
+            add("Definir como toque" to { setTrackAsRingtone(context, track) })
+            add("Excluir arquivo" to { deleteTrackFile() })
+            add("Adicionar à playlist" to { showAddDialog = true })
+            if (!isCurrentTrack) {
+                onRemoveFromQueue?.let { add("Remover da fila" to it) }
+                onMoveUpInQueue?.let { add("Mover para cima" to it) }
+                onMoveDownInQueue?.let { add("Mover para baixo" to it) }
+            }
+        })
         if (showAddDialog) AlertDialog(
             onDismissRequest = { showAddDialog = false }, title = { Text("Adicionar à playlist") },
             text = { Column { if (playlists.isEmpty()) Text("Crie uma playlist na aba Playlists primeiro."); playlists.keys.forEach { name -> TextButton(onClick = { onAddToPlaylist(name, track); showAddDialog = false }) { Text(name) } } } },
@@ -3315,9 +3360,13 @@ private fun QueueScreen(
     onAddToPlaylist: (String, MusicTrack) -> Unit,
     onEditMetadata: (MusicTrack) -> Unit,
     currentTrackId: Long?,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    onRemoveFromQueue: ((Int) -> Unit)? = null,
+    onMoveInQueue: ((Int, Int) -> Unit)? = null,
+    onKeepOnlyCurrent: (() -> Unit)? = null
 ) {
     val queueListState = rememberLazyListState()
+    val currentQueueIndex = queueTracks.indexOfFirst { it.id == currentTrackId }
     LaunchedEffect(currentTrackId, queueTracks) {
         val currentIndex = queueTracks.indexOfFirst { it.id == currentTrackId }
         if (currentIndex >= 0) queueListState.animateScrollToItem(currentIndex)
@@ -3326,13 +3375,21 @@ private fun QueueScreen(
         Spacer(Modifier.height(18.dp))
         Text("Fila de reprodução", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
         Text("${queueTracks.size} músicas na sequência", color = Muted, fontSize = 12.sp)
+        if (onKeepOnlyCurrent != null && currentQueueIndex in queueTracks.indices && queueTracks.size > 1) {
+            TextButton(onClick = onKeepOnlyCurrent) { Text("Manter só a atual") }
+        }
         Spacer(Modifier.height(14.dp))
         if (queueTracks.isEmpty()) {
             EmptySection("Fila vazia", "Toque em uma música da coleção para iniciar a reprodução.")
         } else {
             LazyColumn(state = queueListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-                items(queueTracks, key = { "queue_${it.id}" }, contentType = { "track" }) { track ->
-                    CollectionTrackRow(track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying)
+                itemsIndexed(queueTracks, key = { index, track -> "queue_${index}_${track.id}" }, contentType = { _, _ -> "track" }) { index, track ->
+                    CollectionTrackRow(
+                        track, favoriteIds, playlists, onPlay, onToggleFavorite, onAddToPlaylist, onEditMetadata, track.id == currentTrackId, isPlaying,
+                        onRemoveFromQueue = if (index == currentQueueIndex) null else onRemoveFromQueue?.let { callback -> { callback(index) } },
+                        onMoveUpInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, -1) } },
+                        onMoveDownInQueue = if (index == currentQueueIndex) null else onMoveInQueue?.let { callback -> { callback(index, 1) } }
+                    )
                 }
             }
         }

@@ -185,3 +185,87 @@ internal fun PlaybackQueueSnapshot.rebuiltWithAvailable(
         positionMs = position
     )
 }
+
+/** Result of a queue edit: new effective order, new original order, new current index. */
+internal data class QueueEditResult<T>(
+    val queue: List<T>,
+    val original: List<T>,
+    val currentIndex: Int
+)
+
+/**
+ * Removes the item at [removeIndex] from the effective queue and the first
+ * corresponding occurrence from the original order. Returns null (no-op)
+ * for an invalid index or when trying to remove the current item. Duplicate
+ * values in the effective queue are removed by index, not by value.
+ */
+internal fun <T> removeFromQueue(
+    queue: List<T>,
+    original: List<T>,
+    currentIndex: Int,
+    removeIndex: Int
+): QueueEditResult<T>? {
+    if (removeIndex !in queue.indices || removeIndex == currentIndex) return null
+    val removed = queue[removeIndex]
+    val newQueue = queue.toMutableList().also { it.removeAt(removeIndex) }
+    val newOriginal = original.toMutableList()
+    val originalIndex = newOriginal.indexOf(removed)
+    if (originalIndex >= 0) newOriginal.removeAt(originalIndex)
+    return QueueEditResult(
+        queue = newQueue,
+        original = newOriginal,
+        currentIndex = if (removeIndex < currentIndex) currentIndex - 1 else currentIndex
+    )
+}
+
+/**
+ * Swaps the non-current item at [fromIndex] with its neighbor ([delta] is
+ * -1 up or +1 down), adjusting the current index when the swap crosses it.
+ * Returns null (no-op) for an invalid index/delta, at the limits, or when
+ * trying to move the current item. With shuffle off the same swap is
+ * mirrored in the original order (the two lists are the same order then);
+ * with shuffle on the original order is the unshuffle restore point and
+ * stays untouched.
+ */
+internal fun <T> moveInQueue(
+    queue: List<T>,
+    original: List<T>,
+    currentIndex: Int,
+    fromIndex: Int,
+    delta: Int,
+    shuffle: Boolean
+): QueueEditResult<T>? {
+    if (delta != -1 && delta != 1) return null
+    if (fromIndex !in queue.indices || fromIndex == currentIndex) return null
+    val targetIndex = fromIndex + delta
+    if (targetIndex !in queue.indices) return null
+    val newQueue = queue.toMutableList().also { it[fromIndex] = queue[targetIndex]; it[targetIndex] = queue[fromIndex] }
+    val newOriginal = if (!shuffle && original.size == queue.size) {
+        original.toMutableList().also { it[fromIndex] = original[targetIndex]; it[targetIndex] = original[fromIndex] }
+    } else {
+        original
+    }
+    val newCurrentIndex = when (currentIndex) {
+        targetIndex -> fromIndex
+        else -> currentIndex
+    }
+    return QueueEditResult(queue = newQueue, original = newOriginal, currentIndex = newCurrentIndex)
+}
+
+/**
+ * Keeps only the current track, dropping every other item before and
+ * after it. With no valid current item the result is a safe empty edit.
+ * The original order collapses to the same single track so unshuffle
+ * cannot resurrect dropped items.
+ */
+internal fun <T> clearQueueKeepingCurrent(
+    queue: List<T>,
+    original: List<T>,
+    currentIndex: Int
+): QueueEditResult<T> {
+    if (currentIndex !in queue.indices) {
+        return QueueEditResult(emptyList(), emptyList(), -1)
+    }
+    val current = queue[currentIndex]
+    return QueueEditResult(listOf(current), listOf(current), 0)
+}
