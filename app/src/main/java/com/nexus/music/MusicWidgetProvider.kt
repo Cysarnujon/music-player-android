@@ -19,19 +19,32 @@ class MusicWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action != ACTION_TOGGLE && intent.action != ACTION_NEXT) return
-        val future = MediaController.Builder(
-            context,
-            SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
-        ).buildAsync()
+        // The controller connects asynchronously: keep the process alive
+        // until the listener runs, or the tap can be lost to process death.
+        val pendingResult = goAsync()
+        val future = try {
+            MediaController.Builder(
+                context,
+                SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
+            ).buildAsync()
+        } catch (e: Exception) {
+            pendingResult.finish()
+            return
+        }
         future.addListener({
-            runCatching {
+            try {
                 val controller = future.get()
                 when (intent.action) {
                     ACTION_TOGGLE -> if (controller.isPlaying) controller.pause() else controller.play()
                     ACTION_NEXT -> if (controller.hasNextMediaItem()) controller.seekToNextMediaItem()
                 }
                 updateWidgets(context)
+            } catch (e: Exception) {
+                // Best effort: a failed widget tap must never crash the process.
+            } finally {
+                // Release even when future.get() throws, not only on success.
                 MediaController.releaseFuture(future)
+                pendingResult.finish()
             }
         }, Executor { command -> command.run() })
     }

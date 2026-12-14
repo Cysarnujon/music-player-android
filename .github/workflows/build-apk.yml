@@ -2,15 +2,21 @@ name: Build Nexus Music APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**", "fix/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,9 +41,13 @@ jobs:
             keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
       - name: Run unit tests
-        run: gradle testDebugUnitTest
+        run: ./gradlew testDebugUnitTest
+      - name: Run lint (baseline-gated)
+        run: ./gradlew lintDebug
       - name: Build debug APK
-        run: gradle assembleDebug
+        run: ./gradlew assembleDebug
+      - name: Build release APK (unsigned locally; exercises R8/minify)
+        run: ./gradlew assembleRelease
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

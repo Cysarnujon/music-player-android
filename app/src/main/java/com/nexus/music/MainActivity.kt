@@ -67,6 +67,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -253,6 +256,7 @@ private fun NexusMusicApp() {
     var shuffleEnabled by rememberSaveable { mutableStateOf(false) }
     var repeatMode by rememberSaveable { mutableStateOf("off") }
     var isPlaying by remember { mutableStateOf(false) }
+    var consecutivePlaybackErrors by remember { mutableIntStateOf(0) }
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
     var playbackPosition by remember { mutableLongStateOf(0L) }
     var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
@@ -323,8 +327,18 @@ private fun NexusMusicApp() {
                 cachedGenreById
             }
             libraryProgress = 88
+            // A failed/empty genre query must never wipe genres already
+            // persisted: fall back to the cached genre per track. But under
+            // a forced refresh with a non-empty result the fresh map is
+            // authoritative — a genre deleted in the editor must stay deleted.
             val refreshedTracks = scannedTracks.map { track ->
-                track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
+                val fromMap = genreMap[track.id]?.takeIf { it.isNotBlank() }
+                val genre = if (forceGenreRefresh && genreMap.isNotEmpty()) {
+                    fromMap
+                } else {
+                    fromMap ?: cachedGenreById[track.id]?.takeIf { it.isNotBlank() }
+                }
+                track.copy(genre = genre ?: "Gênero não informado")
             }
             // Persist only a fully completed MediaStore scan; never replace the cache on failure.
             // Skip the delete-all/insert-all rewrite when the scan matches the cached
@@ -338,6 +352,19 @@ private fun NexusMusicApp() {
             genresLoaded = true
             libraryProgress = 100
             kotlinx.coroutines.delay(250)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Never let a MediaStore scan failure (provider hiccup, revoked
+            // permission mid-scan, missing column on an OEM build) crash the
+            // launch in a loop: keep whatever complete index we already had
+            // on screen (cached tracks were assigned above when available).
+            if (tracks.isEmpty()) libraryProgress = 100
+            Toast.makeText(
+                context,
+                "Não foi possível atualizar a biblioteca agora (${e.message ?: "erro desconhecido"}). Sua coleção salva foi mantida.",
+                Toast.LENGTH_LONG
+            ).show()
         } finally {
             libraryLoading = false
         }
@@ -422,14 +449,36 @@ private fun NexusMusicApp() {
         }
     }
 
+    val notificationsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Media notification visibility is best-effort: denying is fine. */ }
+
+    fun requestNotificationsIfNeeded() {
+        // The media notification (and its controls) only shows on API 33+
+        // when POST_NOTIFICATIONS is granted; the FGS itself still runs.
+        // Ask at most once across cold starts — re-requesting a denied
+        // permission on every launch just gets auto-dismissed by the system.
+        val extrasPrefs = context.getSharedPreferences("nexus_music_extras", android.content.Context.MODE_PRIVATE)
+        if (extrasPrefs.getBoolean("notif_permission_asked", false)) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            extrasPrefs.edit().putBoolean("notif_permission_asked", true).apply()
+            notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         permissionGranted = granted
         permissionDenied = !granted
-        if (granted) coroutineScope.launch {
-            genresLoaded = false
-            refreshLibrary()
+        if (granted) {
+            requestNotificationsIfNeeded()
+            coroutineScope.launch {
+                genresLoaded = false
+                refreshLibrary()
+            }
         } else libraryLoading = false
     }
 
@@ -446,7 +495,27 @@ private fun NexusMusicApp() {
     }
 
     LaunchedEffect(Unit) {
-        if (permissionGranted) refreshLibrary() else { libraryLoading = false; permissionLauncher.launch(audioPermission()) }
+        if (permissionGranted) {
+            requestNotificationsIfNeeded()
+            refreshLibrary()
+        } else { libraryLoading = false; permissionLauncher.launch(audioPermission()) }
+    }
+
+    // Re-check the audio permission on resume: granting it in system
+    // Settings (e.g. from the Home card) must take effect without a restart.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !permissionGranted && hasAudioPermission(context)) {
+                permissionGranted = true
+                permissionDenied = false
+                genresLoaded = false
+                requestNotificationsIfNeeded()
+                coroutineScope.launch { refreshLibrary() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(context, permissionGranted) {
@@ -511,13 +580,14 @@ private fun NexusMusicApp() {
     // Reintroduce only with a logcat stack trace in hand (see ESTADO_ATUAL.md).
 
     LaunchedEffect(player, showFullPlayer) {
-        // The mini-player does not display a position. Avoid waking and
-        // recomposing the whole navigation tree while browsing other screens.
-        if (!showFullPlayer) return@LaunchedEffect
+        // Poll the position for both the full player and the mini-player
+        // progress bar. Assigning only when the whole second changes keeps
+        // recomposition to ~1/s instead of waking the tree every 500 ms.
         val activePlayer = player ?: return@LaunchedEffect
         while (true) {
             if (activePlayer.isPlaying) {
-                playbackPosition = activePlayer.currentPosition.coerceAtLeast(0L)
+                val pos = activePlayer.currentPosition.coerceAtLeast(0L)
+                if (pos / 1000L != playbackPosition / 1000L) playbackPosition = pos
             }
             kotlinx.coroutines.delay(if (activePlayer.isPlaying) 500L else 1000L)
         }
@@ -684,7 +754,14 @@ private fun NexusMusicApp() {
                     if (index >= 0) {
                         val transitionedTrack = queueTracks[index]
                         val previousQueueIndex = queueIndex
-                        if (currentTrack?.id != transitionedTrack.id) {
+                        // NOTE: consecutivePlaybackErrors is NOT reset here.
+                        // Error -> skip -> transition would reset it every
+                        // time and loop through a whole broken queue; it is
+                        // reset only when a track actually reaches READY.
+                        // With "stop after this track" the auto-advance into
+                        // the next track only pauses on it — do not pollute
+                        // history/smart playlists with a 0-second play.
+                        if (currentTrack?.id != transitionedTrack.id && !stopAfterCurrent) {
                             recordHistory(transitionedTrack)
                         }
                         queueIndex = index
@@ -717,13 +794,38 @@ private fun NexusMusicApp() {
                     }
                 }
 
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        consecutivePlaybackErrors = 0
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     isPlaying = false
-                    Toast.makeText(
-                        context,
-                        "Não foi possível reproduzir este arquivo. Verifique se ele ainda está disponível.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    consecutivePlaybackErrors++
+                    // Skip a broken/unavailable file instead of freezing the
+                    // queue, but stop after a run of consecutive failures so
+                    // a whole broken queue does not spin silently. At the
+                    // edge of the ±250 timeline window, slide the window via
+                    // startQueueTrack like playNext() does.
+                    val canAdvanceInWindow = activePlayer.hasNextMediaItem()
+                    val canAdvanceQueue = queueIndex + 1 < queueTracks.size
+                    if (consecutivePlaybackErrors < 5 && (canAdvanceInWindow || canAdvanceQueue)) {
+                        Toast.makeText(
+                            context,
+                            "Não foi possível reproduzir este arquivo. Pulando para a próxima faixa.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        if (canAdvanceInWindow) activePlayer.seekToNextMediaItem()
+                        else startQueueTrack(queueIndex + 1)
+                    } else {
+                        consecutivePlaybackErrors = 0
+                        Toast.makeText(
+                            context,
+                            "Não foi possível reproduzir este arquivo. Verifique se ele ainda está disponível.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
             activePlayer.addListener(listener)
@@ -738,7 +840,11 @@ private fun NexusMusicApp() {
             val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
             if (genreMap.isNotEmpty()) {
                 tracks = tracks.map { track ->
-                    track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
+                    // Preserve any genre a track already has when the fresh
+                    // map does not mention it (partial/failed genre query).
+                    val genre = genreMap[track.id]?.takeIf { it.isNotBlank() }
+                        ?: track.genre.takeIf { it.isNotBlank() }
+                    track.copy(genre = genre ?: "Gênero não informado")
                 }
             }
         }
@@ -1049,7 +1155,9 @@ private fun NexusMusicApp() {
                     onOpenCollection = { category, group -> requestCollection(category, group.takeIf { it.isNotBlank() }); if (!permissionGranted) requestAudioPermission() },
                     onOpenPlaylists = { name -> openedPlaylist = name; navigateToTab("Playlists") },
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
-                    loadingProgress = if (libraryLoading) libraryProgress else null
+                    loadingProgress = if (libraryLoading) libraryProgress else null,
+                    permissionGranted = permissionGranted,
+                    onRequestPermission = ::requestAudioPermission
                 )
                 "Biblioteca" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
@@ -1462,6 +1570,23 @@ private fun loadLocalMusic(
         onProgress(0)
         while (it.moveToNext()) {
             val id = it.getLong(idColumn)
+            val parentPath = it.getString(dataColumn)?.substringBeforeLast("/")?.takeIf { path -> path.isNotBlank() }
+            // A file in a volume root must not become a folder named after
+            // the volume id ("0", a UUID...). Internal storage roots are
+            // /storage/emulated/<user>, removable roots are /storage/<uuid>;
+            // below the root, keep the relative path so homonymous folders
+            // under different parents do not merge into one group.
+            val pathSegments = parentPath?.split("/")?.filter { segment -> segment.isNotEmpty() }
+            val isInternalStorage = pathSegments?.getOrNull(1) == "emulated"
+            val volumeRootDepth = if (isInternalStorage) 3 else 2
+            val folderLabel = when {
+                pathSegments.isNullOrEmpty() -> "Pasta desconhecida"
+                pathSegments.firstOrNull() == "storage" && pathSegments.size <= volumeRootDepth ->
+                    if (isInternalStorage) "Armazenamento interno" else "Cartão ou armazenamento removível"
+                pathSegments.firstOrNull() == "storage" ->
+                    pathSegments.drop(volumeRootDepth).joinToString("/")
+                else -> pathSegments.last()
+            }
             result += MusicTrack(
                 id = id,
                 title = it.getString(titleColumn) ?: "Faixa sem título",
@@ -1469,7 +1594,7 @@ private fun loadLocalMusic(
                 album = it.getString(albumColumn)?.takeUnless { value -> value == "<unknown>" } ?: "Álbum desconhecido",
                 year = it.getInt(yearColumn),
                 genre = "Gênero não informado",
-                folder = it.getString(dataColumn)?.substringBeforeLast("/", "Pasta desconhecida")?.substringAfterLast("/") ?: "Pasta desconhecida",
+                folder = folderLabel,
                 duration = it.getLong(durationColumn),
                 uri = ContentUris.withAppendedId(collection, id),
                 albumId = it.getLong(albumIdColumn),
@@ -1606,7 +1731,9 @@ private fun HomeScreen(
     onOpenCollection: (String, String) -> Unit,
     onOpenPlaylists: (String?) -> Unit,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
-    loadingProgress: Int? = null
+    loadingProgress: Int? = null,
+    permissionGranted: Boolean = true,
+    onRequestPermission: () -> Unit = {}
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchDropdownOpen by remember { mutableStateOf(false) }
@@ -1805,13 +1932,49 @@ private fun HomeScreen(
                 }
             }
         }
+        if (!permissionGranted && tracks.isEmpty()) {
+            item {
+                val homeContext = LocalContext.current
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(Color.Transparent)
+                        .border(1.dp, Hairline, RoundedCornerShape(12.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Acesso à sua música", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "O Nexus Music precisa da sua permissão para ler os arquivos de áudio do aparelho. Sem isso, sua biblioteca fica vazia.",
+                        color = Muted, fontSize = 12.sp
+                    )
+                    Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) {
+                        Text("Permitir acesso")
+                    }
+                    TextButton(
+                        onClick = {
+                            homeContext.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", homeContext.packageName, null)
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Abrir ajustes do app", color = Accent)
+                    }
+                }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("NEXUS MUSIC", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 Text(greeting, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (tracks.isEmpty()) "Sua biblioteca está carregando…"
-                    else "$formattedTrackCount músicas na sua biblioteca",
+                    if (tracks.isEmpty()) {
+                        if (permissionGranted) "Sua biblioteca está carregando…"
+                        else "Sua biblioteca está vazia ou sem permissão de acesso"
+                    } else "$formattedTrackCount músicas na sua biblioteca",
                     color = Muted, fontSize = 12.sp
                 )
             }
@@ -3189,14 +3352,19 @@ private fun FullPlayerScreen(
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onToggleShuffle) {
-                Icon(Icons.Rounded.Shuffle, "Aleatório", tint = if (shuffleEnabled) Accent else Muted, modifier = Modifier.size(23.dp))
+                Icon(
+                    Icons.Rounded.Shuffle,
+                    if (shuffleEnabled) "Aleatório ligado" else "Aleatório desligado",
+                    tint = if (shuffleEnabled) Accent else Muted,
+                    modifier = Modifier.size(23.dp)
+                )
             }
             IconButton(onClick = onPrevious) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White, modifier = Modifier.size(34.dp)) }
             IconButton(
                 onClick = onPlayPause,
                 modifier = Modifier.size(68.dp).clip(CircleShape).background(coverAccent)
             ) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproduzir ou pausar", tint = if (coverAccent.luminance() > 0.5f) Color(0xFF10130B) else Color.White, modifier = Modifier.size(38.dp))
+                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pausar" else "Reproduzir", tint = if (coverAccent.luminance() > 0.5f) Color(0xFF10130B) else Color.White, modifier = Modifier.size(38.dp))
             }
             IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "Próxima", tint = Color.White, modifier = Modifier.size(34.dp)) }
             IconButton(onClick = onCycleRepeat) {
@@ -3232,10 +3400,14 @@ private fun MiniPlayer(
                 Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = onPlayPause) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Accent)
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    if (playing) "Pausar ${track.title}" else "Reproduzir ${track.title}",
+                    tint = Accent
+                )
             }
             IconButton(onClick = onNext) {
-                Icon(Icons.Rounded.SkipNext, null, tint = Color.White)
+                Icon(Icons.Rounded.SkipNext, "Próxima faixa", tint = Color.White)
             }
             OverflowActionsMenu(
                 actions = listOf(

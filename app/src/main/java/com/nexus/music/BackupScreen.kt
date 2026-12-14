@@ -8,7 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
@@ -87,6 +87,25 @@ fun BackupScreen(
     onExport: () -> Unit,
     onImport: () -> Unit
 ) {
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            title = { Text("Restaurar cópia de segurança?") },
+            text = {
+                Text("Isso substitui suas playlists, favoritos, histórico e configurações atuais pelos dados do backup selecionado. Arquivos de áudio não são apagados. Deseja continuar?")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRestoreConfirm = false
+                    onImport()
+                }) { Text("Substituir e restaurar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) { Text("Cancelar") }
+            }
+        )
+    }
     Column(modifier.fillMaxSize().background(BackupBackground).padding(20.dp)) {
         Text("PROTEÇÃO DOS DADOS", color = BackupMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
         Text("Backup e restauração", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
@@ -114,7 +133,7 @@ fun BackupScreen(
                 Text("Restaurar cópia", color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text("Importa as preferências de um backup Nexus Music. Não apaga nem move arquivos de áudio.", color = BackupMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onImport) { Text("Selecionar backup") }
+                OutlinedButton(onClick = { showRestoreConfirm = true }) { Text("Selecionar backup") }
             }
         }
         Spacer(Modifier.height(12.dp))

@@ -69,7 +69,6 @@ import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
-import java.io.FileOutputStream
 
 /**
  * Metadata editor (rewritten simple version).
@@ -109,23 +108,68 @@ fun MetadataEditorScreen(
     var lyrics by rememberSaveable { mutableStateOf("") }
     var comment by rememberSaveable { mutableStateOf("") }
     var cover by remember { mutableStateOf<Bitmap?>(null) }
-    var coverChanged by rememberSaveable { mutableStateOf(false) }
-    var busy by rememberSaveable { mutableStateOf(false) }
+    // coverChanged must NOT be saveable: the Bitmap itself is not restored,
+    // and a restored `true` with cover == null would delete the artwork on
+    // save instead of applying the chosen cover.
+    var coverChanged by remember { mutableStateOf(false) }
+    // busy must NOT be saveable either: navigating away/rotating mid-load
+    // saves busy=true while the finally-block runs on the cancelled scope
+    // and never updates the saved copy — buttons stayed dead on return.
+    var busy by remember { mutableStateOf(false) }
     var status by rememberSaveable { mutableStateOf("Escolha uma música da biblioteca para começar.") }
     var showLibraryPicker by remember { mutableStateOf(false) }
     var libraryQuery by rememberSaveable { mutableStateOf("") }
-    var pendingSaveAfterWriteGrant by remember { mutableStateOf(false) }
+    var pendingSaveAfterWriteGrant by rememberSaveable { mutableStateOf(false) }
+    // Snapshot of the field values as loaded (or last saved). Used to detect
+    // unsaved edits before discarding them (close file / switch track).
+    // Saveable (encoded, see snapshotSeparator) so the dirty-check still
+    // works after tab switches/rotation restore the saveable fields.
+    var loadedSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var pendingTrackToLoad by remember { mutableStateOf<MusicTrack?>(null) }
+    var pendingUriToLoad by remember { mutableStateOf<Uri?>(null) }
+    var showBlankedWarning by remember { mutableStateOf(false) }
+    var blankedLabels by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    fun currentFieldValues(): List<String> = listOf(
+        title, artist, album, genre, year, albumArtist, composer,
+        track, trackTotal, discNumber, discTotal, lyrics, comment
+    )
+
+    fun snapshotOf(values: List<String>): String = values.joinToString(separator = snapshotSeparator)
+
+    fun isDirty(): Boolean =
+        loadedSnapshot != null && (loadedSnapshot != snapshotOf(currentFieldValues()) || coverChanged)
+
+    fun markLoadedSnapshot(values: List<String> = currentFieldValues()) {
+        loadedSnapshot = snapshotOf(values)
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    BitmapFactory.decodeStream(input)?.let {
-                        cover = resizeCover(it)
-                        coverChanged = true
+            // Decode off the main thread: cover images can be huge. Capture
+            // the current selection so a late decode cannot apply its cover
+            // to a track the user has since switched to.
+            val uriAtPick = selectedUri
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            BitmapFactory.decodeStream(input)
+                        }
                     }
                 }
-            }.onFailure { status = "Não foi possível abrir a imagem: ${it.message}" }
+                decoded.onSuccess { bitmap ->
+                    if (selectedUri != uriAtPick) {
+                        // User switched tracks while decoding: drop the result.
+                    } else if (bitmap != null) {
+                        cover = resizeCover(bitmap)
+                        coverChanged = true
+                    } else {
+                        status = "Não foi possível abrir a imagem selecionada."
+                    }
+                }.onFailure { status = "Não foi possível abrir a imagem: ${it.message}" }
+            }
         }
     }
 
@@ -140,24 +184,30 @@ fun MetadataEditorScreen(
         busy = true
         status = "Buscando sugestões…"
         scope.launch {
-            val applied = mutableListOf<String>()
-            run {
-                val suggestion = runCatching { MetadataLookupService.search(searchTitle, searchArtist).firstOrNull() }.getOrNull()
-                if (suggestion != null) {
-                    if (title.isBlank() && suggestion.title.isNotBlank()) { title = suggestion.title; applied += "título" }
-                    if ((artist.isBlank() || artist == "Artista desconhecido") && suggestion.artist.isNotBlank()) { artist = suggestion.artist; applied += "artista" }
-                    if ((album.isBlank() || album == "Álbum desconhecido") && suggestion.album.isNotBlank()) { album = suggestion.album; applied += "álbum" }
-                    if (year.isBlank() && suggestion.year.isNotBlank()) { year = suggestion.year; applied += "ano" }
-                    if (MetadataLookupService.isGenericGenre(genre) && suggestion.genre.isNotBlank()) { genre = suggestion.genre; applied += "gênero" }
-                    if (cover == null && suggestion.cover != null) { cover = resizeCover(suggestion.cover); coverChanged = true; applied += "capa" }
+            try {
+                val applied = mutableListOf<String>()
+                run {
+                    val suggestion = runCatching { MetadataLookupService.search(searchTitle, searchArtist).firstOrNull() }.getOrNull()
+                    if (suggestion != null) {
+                        if (title.isBlank() && suggestion.title.isNotBlank()) { title = suggestion.title; applied += "título" }
+                        if ((artist.isBlank() || artist == "Artista desconhecido") && suggestion.artist.isNotBlank()) { artist = suggestion.artist; applied += "artista" }
+                        if ((album.isBlank() || album == "Álbum desconhecido") && suggestion.album.isNotBlank()) { album = suggestion.album; applied += "álbum" }
+                        if (year.isBlank() && suggestion.year.isNotBlank()) { year = suggestion.year; applied += "ano" }
+                        if (MetadataLookupService.isGenericGenre(genre) && suggestion.genre.isNotBlank()) { genre = suggestion.genre; applied += "gênero" }
+                        if (cover == null && suggestion.cover != null) { cover = resizeCover(suggestion.cover); coverChanged = true; applied += "capa" }
+                    }
                 }
-            }
-            busy = false
-            if (applied.isEmpty()) {
-                status = "Nenhuma sugestão útil encontrada. Ajuste título/artista e tente de novo."
-                Toast.makeText(context, "Nenhuma sugestão encontrada.", Toast.LENGTH_LONG).show()
-            } else {
-                status = "Sugestões aplicadas nos campos: ${applied.joinToString(", ")}. Revise e toque em Salvar metadados."
+                if (applied.isEmpty()) {
+                    status = "Nenhuma sugestão útil encontrada. Ajuste título/artista e tente de novo."
+                    Toast.makeText(context, "Nenhuma sugestão encontrada.", Toast.LENGTH_LONG).show()
+                } else {
+                    status = "Sugestões aplicadas nos campos: ${applied.joinToString(", ")}. Revise e toque em Salvar metadados."
+                }
+            } finally {
+                // finally (not a plain assignment after withContext): leaving
+                // the screen/rotation cancels this scope mid-flight, and a
+                // missing reset left every button dead with busy=true.
+                busy = false
             }
         }
     }
@@ -168,6 +218,7 @@ fun MetadataEditorScreen(
         busy = true
         status = "Lendo arquivo..."
         scope.launch {
+          try {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val name = displayName(context, uri) ?: "audio.mp3"
@@ -209,15 +260,29 @@ fun MetadataEditorScreen(
                 comment = it.comment
                 cover = it.cover
                 coverChanged = false
+                markLoadedSnapshot()
                 status = "Arquivo carregado. Faça as alterações e salve."
             }.onFailure { error ->
                 if (knownTrack != null) {
+                    // Clear every field first: a partial prefill must never
+                    // inherit credits/numbering/lyrics from the previous file.
                     fileName = knownTrack.title
                     title = knownTrack.title
                     artist = knownTrack.artist
                     album = knownTrack.album
                     genre = knownTrack.genre
                     year = if (knownTrack.year > 0) knownTrack.year.toString() else ""
+                    albumArtist = ""
+                    composer = ""
+                    track = ""
+                    trackTotal = ""
+                    discNumber = ""
+                    discTotal = ""
+                    lyrics = ""
+                    comment = ""
+                    cover = null
+                    coverChanged = false
+                    markLoadedSnapshot()
                     status = "Este formato não pôde ser lido para edição de tags (${error.message ?: "erro desconhecido"}). Os dados da biblioteca foram carregados."
                     Toast.makeText(context, "Formato não suportado para edição de tags.", Toast.LENGTH_LONG).show()
                 } else {
@@ -227,45 +292,74 @@ fun MetadataEditorScreen(
                     Toast.makeText(context, "Não foi possível abrir este arquivo.", Toast.LENGTH_LONG).show()
                 }
             }
+          } finally {
             busy = false
+          }
         }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) loadUri(uri)
+        if (uri != null) {
+            // Persist the grant so the restored URI still works after reboot.
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            if (isDirty()) {
+                pendingUriToLoad = uri
+                pendingTrackToLoad = null
+                showDiscardDialog = true
+            } else {
+                loadUri(uri)
+            }
+        }
     }
 
     LaunchedEffect(initialUri, initialTrack) {
-        initialUri?.let {
-            loadUri(it, initialTrack)
+        initialUri?.let { uri ->
+            if (isDirty()) {
+                pendingUriToLoad = uri
+                pendingTrackToLoad = initialTrack
+                showDiscardDialog = true
+            } else {
+                loadUri(uri, initialTrack)
+            }
             onInitialUriConsumed()
         }
     }
 
     fun doSave() {
         val uri = selectedUri ?: return
+        // Capture values up-front: the IO block reads state sequentially, so
+        // edits made during the save would otherwise be half-written and
+        // then marked as saved by markLoadedSnapshot().
+        val capturedValues = currentFieldValues()
         busy = true
         status = "Salvando alterações..."
         scope.launch {
+          try {
+            var committed = false
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val temp = copyToCache(context, uri)
                     try {
                         val audio = AudioFileIO.read(temp)
                         val tag = audio.tagOrCreateAndSetDefault
-                        writeField(tag, FieldKey.TITLE, title)
-                        writeField(tag, FieldKey.ARTIST, artist)
-                        writeField(tag, FieldKey.ALBUM, album)
-                        writeField(tag, FieldKey.GENRE, genre)
-                        writeField(tag, FieldKey.YEAR, year)
-                        writeField(tag, FieldKey.ALBUM_ARTIST, albumArtist)
-                        writeField(tag, FieldKey.COMPOSER, composer)
-                        writeField(tag, FieldKey.TRACK, track)
-                        writeField(tag, FieldKey.TRACK_TOTAL, trackTotal)
-                        writeField(tag, FieldKey.DISC_NO, discNumber)
-                        writeField(tag, FieldKey.DISC_TOTAL, discTotal)
-                        writeField(tag, FieldKey.LYRICS, lyrics)
-                        writeField(tag, FieldKey.COMMENT, comment)
+                        writeField(tag, FieldKey.TITLE, capturedValues[0])
+                        writeField(tag, FieldKey.ARTIST, capturedValues[1])
+                        writeField(tag, FieldKey.ALBUM, capturedValues[2])
+                        writeField(tag, FieldKey.GENRE, capturedValues[3])
+                        writeField(tag, FieldKey.YEAR, capturedValues[4])
+                        writeField(tag, FieldKey.ALBUM_ARTIST, capturedValues[5])
+                        writeField(tag, FieldKey.COMPOSER, capturedValues[6])
+                        writeField(tag, FieldKey.TRACK, capturedValues[7])
+                        writeField(tag, FieldKey.TRACK_TOTAL, capturedValues[8])
+                        writeField(tag, FieldKey.DISC_NO, capturedValues[9])
+                        writeField(tag, FieldKey.DISC_TOTAL, capturedValues[10])
+                        writeField(tag, FieldKey.LYRICS, capturedValues[11])
+                        writeField(tag, FieldKey.COMMENT, capturedValues[12])
                         if (coverChanged) {
                             if (cover == null) {
                                 tag.deleteArtworkField()
@@ -284,11 +378,20 @@ fun MetadataEditorScreen(
                         }
                         audio.commit()
                         writeTempBackToUri(context, uri, temp)
-                    } finally { temp.delete() }
+                        committed = true
+                    } finally {
+                        // Only discard the temp after a verified write-back.
+                        // If it failed midway, "wt" may already have truncated
+                        // the original — this temp is the last good copy.
+                        if (committed) temp.delete()
+                    }
                 }
             }
             if (result.isSuccess) {
+                coverChanged = false
+                markLoadedSnapshot(capturedValues)
                 status = "Metadados salvos no arquivo."
+                Toast.makeText(context, "Metadados salvos com sucesso.", Toast.LENGTH_LONG).show()
                 val savedPath = runCatching {
                     context.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -300,10 +403,12 @@ fun MetadataEditorScreen(
                     onLibraryModified()
                 }
             } else {
-                status = "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}"
+                status = "Falha ao salvar: ${result.exceptionOrNull()?.message ?: "erro desconhecido"}. A cópia temporária foi preservada no cache para recuperação."
                 Toast.makeText(context, "Falha ao salvar neste formato.", Toast.LENGTH_LONG).show()
             }
+          } finally {
             busy = false
+          }
         }
     }
 
@@ -319,7 +424,33 @@ fun MetadataEditorScreen(
         }
     }
 
+    // Local functions cannot be called before their declaration point, so
+    // save() (declared first) dispatches through this holder, assigned below.
+    var performSave: () -> Unit = {}
+
     fun save() {
+        // writeField deletes empty fields: warn once when a field that had a
+        // value when loaded is now blank, so clearing is a choice, not a surprise.
+        val snapshot = loadedSnapshot?.split(snapshotSeparator)
+        if (snapshot != null) {
+            val labels = listOf(
+                "Título", "Artista", "Álbum", "Gênero", "Ano", "Artista do álbum",
+                "Compositor", "Faixa nº", "Total de faixas", "Disco nº",
+                "Total de discos", "Letra", "Comentários"
+            )
+            val blanked = labels.mapIndexedNotNull { index, label ->
+                if (currentFieldValues()[index].isBlank() && snapshot.getOrNull(index)?.isNotBlank() == true) label else null
+            }
+            if (blanked.isNotEmpty()) {
+                blankedLabels = blanked
+                showBlankedWarning = true
+                return
+            }
+        }
+        performSave()
+    }
+
+    fun proceedSave() {
         val uri = selectedUri ?: return
         // MediaStore URIs cannot be written with just read permission on
         // Android 11+: the system asks the user to grant write access first.
@@ -332,6 +463,7 @@ fun MetadataEditorScreen(
                 true
             }.getOrDefault(false)
             if (!requested) {
+                pendingSaveAfterWriteGrant = false
                 status = "Não foi possível solicitar permissão de escrita."
                 Toast.makeText(context, "Não foi possível solicitar permissão de escrita.", Toast.LENGTH_LONG).show()
             }
@@ -340,7 +472,10 @@ fun MetadataEditorScreen(
         }
     }
 
+    performSave = { proceedSave() }
+
     fun closeFile() {
+        loadedSnapshot = null
         selectedUri = null
         selectedTrack = null
         fileName = ""
@@ -359,7 +494,7 @@ fun MetadataEditorScreen(
     ) {
         Column {
             Text("Editor de metadados", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text("MP3, FLAC, M4A, OGG", color = Color(0xFF9298A5), fontSize = 12.sp)
+            Text("MP3, FLAC, M4A, OGG, WAV e outros formatos legíveis", color = Color(0xFF9298A5), fontSize = 12.sp)
         }
         Column(
             Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
@@ -370,11 +505,17 @@ fun MetadataEditorScreen(
             Button(onClick = { showLibraryPicker = true }, enabled = !busy && libraryTracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text("Escolher da biblioteca")
             }
+            if (libraryTracks.isEmpty()) {
+                Text("A biblioteca ainda está carregando ou está vazia — aguarde o carregamento ou use “Abrir arquivo do dispositivo”.", color = Color(0xFF9298A5), fontSize = 11.sp)
+            }
             TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Abrir arquivo do dispositivo")
             }
             if (selectedUri != null) {
-                TextButton(onClick = { if (!busy) closeFile() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = { if (!busy && isDirty()) showDiscardDialog = true else if (!busy) closeFile() },
+                    enabled = !busy, modifier = Modifier.fillMaxWidth()
+                ) {
                     Text("Fechar arquivo")
                 }
             }
@@ -395,24 +536,24 @@ fun MetadataEditorScreen(
                     Button(onClick = { cover = null; coverChanged = true }, enabled = !busy && cover != null) { Text("Remover") }
                 }
                 Text("Informações principais", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                EditTagField("Título", title) { title = it }
-                EditTagField("Artista", artist) { artist = it }
-                EditTagField("Álbum", album) { album = it }
-                EditTagField("Gênero", genre) { genre = it }
-                EditTagField("Ano", year) { year = it }
+                EditTagField("Título", title, enabled = !busy) { title = it }
+                EditTagField("Artista", artist, enabled = !busy) { artist = it }
+                EditTagField("Álbum", album, enabled = !busy) { album = it }
+                EditTagField("Gênero", genre, enabled = !busy) { genre = it }
+                EditTagField("Ano", year, enabled = !busy) { year = it }
                 Text("Créditos e organização", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
-                EditTagField("Artista do álbum", albumArtist) { albumArtist = it }
-                EditTagField("Compositor", composer) { composer = it }
+                EditTagField("Artista do álbum", albumArtist, enabled = !busy) { albumArtist = it }
+                EditTagField("Compositor", composer, enabled = !busy) { composer = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) { EditTagField("Faixa nº", track) { track = it } }
-                    Column(Modifier.weight(1f)) { EditTagField("Total de faixas", trackTotal) { trackTotal = it } }
+                    Column(Modifier.weight(1f)) { EditTagField("Faixa nº", track, enabled = !busy) { track = it } }
+                    Column(Modifier.weight(1f)) { EditTagField("Total de faixas", trackTotal, enabled = !busy) { trackTotal = it } }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) { EditTagField("Disco nº", discNumber) { discNumber = it } }
-                    Column(Modifier.weight(1f)) { EditTagField("Total de discos", discTotal) { discTotal = it } }
+                    Column(Modifier.weight(1f)) { EditTagField("Disco nº", discNumber, enabled = !busy) { discNumber = it } }
+                    Column(Modifier.weight(1f)) { EditTagField("Total de discos", discTotal, enabled = !busy) { discTotal = it } }
                 }
-                EditTagArea("Letra da música", lyrics) { lyrics = it }
-                EditTagArea("Comentários", comment) { comment = it }
+                EditTagArea("Letra da música", lyrics, enabled = !busy) { lyrics = it }
+                EditTagArea("Comentários", comment, enabled = !busy) { comment = it }
                 Button(onClick = ::suggestMetadata, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Sugerir metadados")
                 }
@@ -431,6 +572,56 @@ fun MetadataEditorScreen(
         Text("Editor de áudio: informações principais, créditos, numeração, letras, comentários e capa.", color = Color(0xFF9298A5), fontSize = 11.sp)
     }
 
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showDiscardDialog = false
+                pendingTrackToLoad = null
+                pendingUriToLoad = null
+            },
+            title = { Text("Descartar alterações?") },
+            text = { Text("Você editou${if (fileName.isNotBlank()) " “$fileName”" else " esta faixa"} e não salvou. Fechar ou trocar de música perde essas alterações.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trackToLoad = pendingTrackToLoad
+                    val uriToLoad = pendingUriToLoad ?: trackToLoad?.uri
+                    showDiscardDialog = false
+                    pendingTrackToLoad = null
+                    pendingUriToLoad = null
+                    when {
+                        uriToLoad != null && trackToLoad != null -> loadUri(uriToLoad, trackToLoad)
+                        uriToLoad != null -> loadUri(uriToLoad)
+                        else -> closeFile()
+                    }
+                }) { Text("Descartar e continuar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showDiscardDialog = false
+                    pendingTrackToLoad = null
+                    pendingUriToLoad = null
+                }) { Text("Continuar editando") }
+            }
+        )
+    }
+
+    if (showBlankedWarning) {
+        AlertDialog(
+            onDismissRequest = { showBlankedWarning = false },
+            title = { Text("Apagar campos vazios?") },
+            text = { Text("Estes campos estão vazios e serão apagados do arquivo ao salvar: ${blankedLabels.joinToString(", ")}. Continuar mesmo assim?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBlankedWarning = false
+                    proceedSave()
+                }) { Text("Salvar mesmo assim") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBlankedWarning = false }) { Text("Voltar e revisar") }
+            }
+        )
+    }
+
     if (showLibraryPicker) {
         AlertDialog(
             onDismissRequest = { showLibraryPicker = false },
@@ -447,11 +638,26 @@ fun MetadataEditorScreen(
                     if (pickerTracks.isEmpty()) {
                         Text(if (libraryTracks.isEmpty()) "Sua biblioteca ainda está carregando…" else "Nenhuma música encontrada.", color = Color(0xFF9298A5), fontSize = 12.sp)
                     } else {
+                        Text(
+                            if (pickerTracks.size >= 100) "Mostrando as 100 primeiras — digite para filtrar."
+                            else "${pickerTracks.size} resultado(s)",
+                            color = Color(0xFF9298A5), fontSize = 11.sp,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
                         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                             items(pickerTracks, key = { it.id }) { track ->
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { showLibraryPicker = false; loadUri(track.uri, track) }
+                                        .clickable {
+                                            showLibraryPicker = false
+                                            if (isDirty()) {
+                                                pendingUriToLoad = track.uri
+                                                pendingTrackToLoad = track
+                                                showDiscardDialog = true
+                                            } else {
+                                                loadUri(track.uri, track)
+                                            }
+                                        }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -472,16 +678,20 @@ fun MetadataEditorScreen(
 }
 
 @Composable
-private fun EditTagField(label: String, value: String, onChange: (String) -> Unit) {
+private fun EditTagField(label: String, value: String, enabled: Boolean = true, onChange: (String) -> Unit) {
     OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) },
-        singleLine = true, modifier = Modifier.fillMaxWidth())
+        singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
-private fun EditTagArea(label: String, value: String, onChange: (String) -> Unit) {
+private fun EditTagArea(label: String, value: String, enabled: Boolean = true, onChange: (String) -> Unit) {
     OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) },
-        minLines = 3, modifier = Modifier.fillMaxWidth())
+        minLines = 3, enabled = enabled, modifier = Modifier.fillMaxWidth())
 }
+
+// Unit-separator for encoding the loaded-field snapshot into one saveable
+// string; cannot plausibly appear inside a tag value.
+private val snapshotSeparator: String = String(byteArrayOf(0x1F), Charsets.US_ASCII)
 
 private data class TagValues(
     val name: String, val title: String, val artist: String,
@@ -501,23 +711,35 @@ private fun writeTempBackToUri(context: Context, uri: Uri, temp: File) {
     // Writing back to a MediaStore URI rejects "wt" (truncate) on some builds
     // even after the write-consent grant. Try "wt" first; fall back to "w"
     // (write from offset 0) and then explicitly truncate any leftover tail.
+    // Truncate errors are NOT swallowed: a leftover tail would silently
+    // corrupt the original file while the UI reported success. After the
+    // copy, verify the destination size matches the temp before returning.
     var lastError: Exception? = null
     for (mode in listOf("wt", "w")) {
         try {
             val output = context.contentResolver.openOutputStream(uri, mode)
                 ?: throw IllegalStateException("O provedor do arquivo não permite gravação.")
-            output.use { out -> temp.inputStream().use { it.copyTo(out) } }
+            output.use { out ->
+                temp.inputStream().use { it.copyTo(out) }
+                out.flush()
+            }
             if (mode == "w") {
-                runCatching {
-                    val pfd = context.contentResolver.openFileDescriptor(uri, "w")
-                    if (pfd != null) {
-                        FileOutputStream(pfd.fileDescriptor).use { fos ->
-                            fos.channel.truncate(temp.length())
-                        }
-                        pfd.close()
-                    }
-                    Unit
+                // "rw" (not "w"): some providers map "w" to MODE_TRUNCATE,
+                // which would zero the file we just wrote before ftruncate
+                // could restore anything but a sparse size.
+                val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+                    ?: throw IllegalStateException("Não foi possível ajustar o tamanho do arquivo gravado.")
+                pfd.use { descriptor ->
+                    // Single owner of the fd: ftruncate in place, no wrapper
+                    // stream to double-close the descriptor.
+                    android.system.Os.ftruncate(descriptor.fileDescriptor, temp.length())
                 }
+            }
+            val writtenSize = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+            if (writtenSize != temp.length()) {
+                throw java.io.IOException(
+                    "Arquivo gravado com tamanho divergente (esperado ${temp.length()}, gravado $writtenSize)."
+                )
             }
             return
         } catch (e: Exception) {
@@ -555,31 +777,48 @@ private fun copyToCache(context: Context, uri: Uri): File {
                 else -> "mp3"
             }
         val temp = File.createTempFile("nexus_tag_", ".$extension", context.cacheDir)
-        temp.outputStream().use { output -> buffered.copyTo(output) }
+        try {
+            temp.outputStream().use { output -> buffered.copyTo(output) }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
         // Some files lie about their container (Opus audio saved as .mp3,
         // AAC frames in an .mp3 name...). If the tag library cannot parse
         // the sniffed extension, retry reading under the other candidates
         // and keep the first extension that actually parses.
         val candidates = (listOf(extension) + listOf("mp3", "ogg", "opus", "flac", "m4a", "wav")).distinct()
-        for (candidate in candidates) {
-            val candidateFile = if (candidate == extension) {
-                temp
-            } else {
-                File(temp.parentFile, temp.nameWithoutExtension + "." + candidate)
+        val createdTemps = mutableListOf(temp)
+        try {
+            for (candidate in candidates) {
+                val candidateFile = if (candidate == extension) {
+                    temp
+                } else {
+                    File(temp.parentFile, temp.nameWithoutExtension + "." + candidate)
+                }
+                if (candidateFile != temp) {
+                    // Register before copying so a partial candidate is
+                    // still cleaned up if copyTo fails midway.
+                    createdTemps += candidateFile
+                    temp.copyTo(candidateFile, overwrite = true)
+                }
+                val readable = runCatching { AudioFileIO.read(candidateFile); true }.getOrDefault(false)
+                if (readable) {
+                    if (candidateFile != temp) temp.delete()
+                    return candidateFile
+                }
+                if (candidateFile != temp) candidateFile.delete()
             }
-            if (candidateFile != temp) temp.copyTo(candidateFile, overwrite = true)
-            val readable = runCatching { AudioFileIO.read(candidateFile); true }.getOrDefault(false)
-            if (readable) {
-                if (candidateFile != temp) temp.delete()
-                return candidateFile
-            }
-            if (candidateFile != temp) candidateFile.delete()
+            return temp
+        } catch (e: Exception) {
+            // A mid-loop copy failure must not orphan candidate temp files.
+            createdTemps.forEach { runCatching { it.delete() } }
+            throw e
         }
-        return temp
     }
 }
 
-private fun sniffAudioExtension(header: ByteArray): String? {
+internal fun sniffAudioExtension(header: ByteArray): String? {
     fun ascii(offset: Int, length: Int): String =
         if (header.size >= offset + length) String(header, offset, length, Charsets.US_ASCII) else ""
     return when {

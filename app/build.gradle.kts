@@ -13,22 +13,52 @@ android {
         applicationId = "com.nexus.music"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // CI bumps these via env (VERSION_CODE/VERSION_NAME); local builds
+        // default to 1 / 1.0.0.
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    }
+
+    signingConfigs {
+        // Release signing comes from the environment (CI secrets or a local
+        // keystore.properties-style setup) — never commit keystores/passwords.
+        // Without NEXUS_KEYSTORE the release build stays unsigned, so
+        // `assembleDebug` and unit tests are unaffected.
+        create("release") {
+            val keystorePath = System.getenv("NEXUS_KEYSTORE")?.takeIf { it.isNotBlank() }
+            if (keystorePath != null) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("NEXUS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NEXUS_KEY_ALIAS")
+                keyPassword = System.getenv("NEXUS_KEY_PASSWORD")
+            }
+        }
     }
 
     buildFeatures { compose = true }
     buildTypes {
         debug {
-            // Remove classes and resources that are not used by the app,
-            // especially unused Material icons, without changing app features.
+            // No minify/shrink in debug: unit tests run unobfuscated bytecode
+            // and R8/reflection breakage (Room, Media3, Jaudiotagger) must be
+            // caught by the release build, not hidden in the distributed APK.
+        }
+        release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile != null) {
+                signingConfig = releaseSigning
+            }
         }
+    }
+    lint {
+        // Legacy UnsafeOptInUsageError (Media3) entries are frozen in the
+        // baseline; lintDebug still gates NEW issues in CI.
+        baseline = file("lint-baseline.xml")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

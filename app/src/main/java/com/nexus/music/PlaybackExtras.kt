@@ -154,17 +154,42 @@ object LyricsRepository {
     }
 
     suspend fun loadEmbedded(context: Context, track: MusicTrack): String? = withContext(Dispatchers.IO) {
-        val temp = runCatching { File.createTempFile("nexus-lyrics-", ".audio", context.cacheDir) }.getOrNull()
+        // Jaudiotagger picks the parser by file extension: a generic suffix
+        // (the previous ".audio") made AudioFileIO.read always fail, so the
+        // embedded lyrics never loaded. Sniff the real container from the
+        // first bytes (same helper as the metadata editor), fall back to the
+        // resolver MIME type, then to "mp3".
+        val buffered = context.contentResolver.openInputStream(track.uri)?.buffered()
             ?: return@withContext null
-        try {
-            context.contentResolver.openInputStream(track.uri)?.use { input ->
+        buffered.use { input ->
+            val header = ByteArray(128)
+            input.mark(128)
+            var read = 0
+            while (read < header.size) {
+                val count = input.read(header, read, header.size - read)
+                if (count == -1) break
+                read += count
+            }
+            input.reset()
+            val extension = sniffAudioExtension(header)
+                ?: when (context.contentResolver.getType(track.uri)) {
+                    "audio/flac", "audio/x-flac" -> "flac"
+                    "audio/mp4", "audio/x-m4a" -> "m4a"
+                    "audio/ogg" -> "ogg"
+                    "audio/opus" -> "opus"
+                    "audio/wav", "audio/x-wav" -> "wav"
+                    else -> "mp3"
+                }
+            val temp = runCatching { File.createTempFile("nexus-lyrics-", ".$extension", context.cacheDir) }.getOrNull()
+                ?: return@withContext null
+            try {
                 temp.outputStream().use { output -> input.copyTo(output) }
-            } ?: return@withContext null
-            runCatching {
-                AudioFileIO.read(temp).tag?.getFirst(FieldKey.LYRICS)?.takeIf { it.isNotBlank() }
-            }.getOrNull()
-        } finally {
-            temp.delete()
+                runCatching {
+                    AudioFileIO.read(temp).tag?.getFirst(FieldKey.LYRICS)?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+            } finally {
+                temp.delete()
+            }
         }
     }
 

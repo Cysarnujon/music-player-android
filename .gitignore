@@ -1,0 +1,31 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+app/build/
+*/build/
+
+# Local configuration (machine-specific, never commit)
+local.properties
+
+# APKs/AABs generated locally
+*.apk
+*.aab
+
+# Keystores and signing material (secrets live outside the repo)
+*.keystore
+*.jks
+keystore.properties
+*.keystore.properties
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Kotlin/Android misc
+captures/
+.externalNativeBuild/
+.cxx/
