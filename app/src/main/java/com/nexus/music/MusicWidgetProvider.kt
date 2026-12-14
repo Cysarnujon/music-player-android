@@ -7,7 +7,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import android.os.Bundle
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import java.util.concurrent.Executor
 
@@ -36,7 +38,14 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 val controller = future.get()
                 when (intent.action) {
                     ACTION_TOGGLE -> if (controller.isPlaying) controller.pause() else controller.play()
-                    ACTION_NEXT -> if (controller.hasNextMediaItem()) controller.seekToNextMediaItem()
+                    ACTION_NEXT -> {
+                        val commandFuture = runCatching {
+                            controller.sendCustomCommand(SessionCommand(WIDGET_NEXT_COMMAND, Bundle()), Bundle())
+                        }.getOrNull()
+                        val commandFailed = commandFuture == null ||
+                            (commandFuture.isDone && runCatching { commandFuture.get() }.isFailure)
+                        if (commandFailed && controller.hasNextMediaItem()) controller.seekToNextMediaItem()
+                    }
                 }
                 updateWidgets(context)
             } catch (e: Exception) {

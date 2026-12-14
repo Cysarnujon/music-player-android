@@ -114,17 +114,20 @@ object PlaybackHistoryStore {
 object ReplayGainReader {
     private val cache = LruCache<Long, Float>(512)
 
-    suspend fun volume(context: Context, track: MusicTrack): Float = withContext(Dispatchers.IO) {
-        cache.get(track.id)?.let { return@withContext it }
+    suspend fun volume(context: Context, track: MusicTrack): Float =
+        volumeFor(context, track.id, track.uri)
+
+    suspend fun volumeFor(context: Context, trackId: Long, uri: android.net.Uri): Float = withContext(Dispatchers.IO) {
+        cache.get(trackId)?.let { return@withContext it }
         val extension = runCatching {
-            context.contentResolver.query(track.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0)?.substringAfterLast('.', "mp3") else "mp3"
             } ?: "mp3"
         }.getOrDefault("mp3").takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
         val temp = runCatching { File.createTempFile("nexus-gain-", ".$extension", context.cacheDir) }.getOrNull()
             ?: return@withContext 1f
         val result = try {
-            context.contentResolver.openInputStream(track.uri)?.use { input ->
+            context.contentResolver.openInputStream(uri)?.use { input ->
                 temp.outputStream().use { output -> input.copyTo(output) }
             } ?: return@withContext 1f
             runCatching {
@@ -135,7 +138,7 @@ object ReplayGainReader {
         } finally {
             temp.delete()
         }
-        cache.put(track.id, result)
+        cache.put(trackId, result)
         result
     }
 

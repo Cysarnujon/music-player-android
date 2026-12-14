@@ -204,6 +204,49 @@ class MusicPlaybackService : MediaSessionService() {
         if (player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
 
+    // Completes a widget-driven track change launched from the service
+    // (LoadIndex/SeekToZero): persist the new snapshot/position and apply
+    // ReplayGain when enabled. History stays with the Activity listener:
+    // PlaybackHistoryStore.record only takes a full MusicTrack and does not
+    // dedupe, so registering here could duplicate when the Activity is alive.
+    private fun completeWidgetTrackChange(player: ExoPlayer, holder: PlaybackQueueHolder.State, targetIndex: Int) {
+        if (targetIndex !in holder.items.indices || targetIndex == holder.currentIndex) return
+        val target = holder.items[targetIndex]
+        val repeatMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_ALL -> "all"
+            Player.REPEAT_MODE_ONE -> "one"
+            else -> "off"
+        }
+        runCatching {
+            val loaded = runCatching { PlaybackStateStore.load(this) }.getOrNull()
+            PlaybackStateStore.save(
+                this,
+                PlaybackQueueSnapshot(
+                    queueIds = holder.items.map { it.id },
+                    originalIds = loaded?.originalIds ?: holder.items.map { it.id },
+                    currentId = target.id,
+                    queueIndex = targetIndex,
+                    shuffle = loaded?.shuffle ?: false,
+                    repeat = repeatMode,
+                    positionMs = 0L
+                )
+            )
+            PlaybackStateStore.savePosition(this, target.id, 0L)
+        }
+        runCatching {
+            if (getSharedPreferences("nexus_music_extras", MODE_PRIVATE).getBoolean("replay_gain_enabled", false)) {
+                serviceScope.launch {
+                    runCatching {
+                        val gain = ReplayGainReader.volumeFor(this@MusicPlaybackService, target.id, Uri.parse(target.uri))
+                        if (activePlayer === player && player.currentMediaItem?.mediaId == target.id.toString()) {
+                            player.volume = gain
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun loadFromHolder(player: ExoPlayer, holder: PlaybackQueueHolder.State, targetIndex: Int) {
         if (targetIndex !in holder.items.indices) return
         discardStandby()
@@ -221,6 +264,7 @@ class MusicPlaybackService : MediaSessionService() {
         player.prepare()
         if (wasPlaying) player.play() else player.pause()
         PlaybackQueueHolder.state = holder.copy(currentIndex = targetIndex, currentId = holder.items[targetIndex].id)
+        completeWidgetTrackChange(player, holder, targetIndex)
     }
 
     private fun handleWidgetNext() {
@@ -250,6 +294,7 @@ class MusicPlaybackService : MediaSessionService() {
                     player.seekTo(0, 0L)
                     if (windowStart in holder.items.indices) {
                         PlaybackQueueHolder.state = holder.copy(currentIndex = windowStart, currentId = holder.items[windowStart].id)
+                        completeWidgetTrackChange(player, holder, windowStart)
                     }
                 }
                 ManualNextAction.NoOp -> Unit
