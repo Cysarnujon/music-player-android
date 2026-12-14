@@ -278,6 +278,25 @@ private fun NexusMusicApp() {
     var playbackPosition by remember { mutableLongStateOf(0L) }
     var favoriteIds by remember { mutableStateOf(loadSavedIds(context, "favorites")) }
     var playlists by remember { mutableStateOf(loadSavedPlaylists(context)) }
+    val saveQueueAsPlaylist: (String, List<Long>) -> Boolean = { name, ids ->
+        val cleanName = name.trim()
+        if (cleanName.isNotEmpty() && cleanName !in playlists && !isReservedPlaylistName(cleanName)) {
+            playlists = playlists + (cleanName to ids.toList())
+            savePlaylists(context, playlists)
+            true
+        } else {
+            false
+        }
+    }
+    val nextTrackLabel = remember(queueTracks, queueIndex, repeatMode) {
+        val nextTrack = when {
+            queueTracks.isEmpty() -> null
+            queueIndex in queueTracks.indices && queueIndex + 1 in queueTracks.indices -> queueTracks[queueIndex + 1]
+            queueIndex in queueTracks.indices && repeatMode == "all" -> queueTracks.firstOrNull()
+            else -> null
+        }
+        nextTrack?.let { "${it.title} • ${it.artist}" }
+    }
     var openedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var trackToEdit by remember { mutableStateOf<MusicTrack?>(null) }
     var historyEntries by remember { mutableStateOf(emptyList<PlaybackHistoryEntry>()) }
@@ -1373,16 +1392,7 @@ private fun NexusMusicApp() {
                         applyQueueEdit(clearQueueKeepingCurrent(queueTracks, originalQueueTracks, queueIndex))
                     },
                     queueSaveTracks = queueSaveTracks,
-                    onSaveQueueAsPlaylist = { name, ids ->
-                        val cleanName = name.trim()
-                        if (cleanName.isNotEmpty() && cleanName !in playlists && !isReservedPlaylistName(cleanName)) {
-                            playlists = playlists + (cleanName to ids.toList())
-                            savePlaylists(context, playlists)
-                            true
-                        } else {
-                            false
-                        }
-                    },
+                    onSaveQueueAsPlaylist = saveQueueAsPlaylist,
                     onLibraryItemDeleted = refreshAfterItemDeleted
                 )
             } else if (showFullPlayer && currentTrack != null) {
@@ -1410,6 +1420,10 @@ private fun NexusMusicApp() {
                     onOpenCrossfade = { sideDestination = "Crossfade" },
                     onOpenSleepTimer = { showSleepTimerDialog = true },
                     replayGainEnabled = replayGainEnabled,
+                    nextTrackLabel = nextTrackLabel,
+                    onSaveQueueAsPlaylist = if (queueSaveTracks.isNotEmpty()) saveQueueAsPlaylist else null,
+                    saveQueueIds = queueSaveTracks.map { it.id },
+                    saveQueueSuggestedName = suggestedQueuePlaylistName(playlists.keys),
                     onToggleReplayGain = {
                         val turningOn = !replayGainEnabled
                         replayGainEnabled = turningOn
@@ -3440,6 +3454,33 @@ private fun CollectionTrackRow(
 }
 
 @Composable
+private fun SaveQueueAsPlaylistDialog(
+    initialName: String,
+    onConfirm: (String) -> Boolean,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Salvar como playlist") },
+        text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nome da playlist") }) },
+        confirmButton = {
+            TextButton(onClick = {
+                if (onConfirm(name)) {
+                    onDismiss()
+                } else Toast.makeText(context, when {
+                    name.isBlank() -> "Digite um nome para a playlist."
+                    isReservedPlaylistName(name.trim()) -> "Esse nome é reservado."
+                    else -> "Já existe uma playlist com esse nome."
+                }, Toast.LENGTH_SHORT).show()
+            }) { Text("Salvar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+@Composable
 private fun QueueScreen(
     modifier: Modifier,
     queueTracks: List<MusicTrack>,
@@ -3500,23 +3541,10 @@ private fun QueueScreen(
         }
     }
     if (showSaveQueueDialog && onSaveQueueAsPlaylist != null) {
-        AlertDialog(
-            onDismissRequest = { showSaveQueueDialog = false },
-            title = { Text("Salvar como playlist") },
-            text = { OutlinedTextField(value = saveQueueName, onValueChange = { saveQueueName = it }, singleLine = true, label = { Text("Nome da playlist") }) },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (onSaveQueueAsPlaylist(saveQueueName, queueSaveTracks.map { it.id })) {
-                        saveQueueName = ""
-                        showSaveQueueDialog = false
-                    } else Toast.makeText(context, when {
-                        saveQueueName.isBlank() -> "Digite um nome para a playlist."
-                        isReservedPlaylistName(saveQueueName.trim()) -> "Esse nome é reservado."
-                        else -> "Já existe uma playlist com esse nome."
-                    }, Toast.LENGTH_SHORT).show()
-                }) { Text("Salvar") }
-            },
-            dismissButton = { TextButton(onClick = { showSaveQueueDialog = false }) { Text("Cancelar") } }
+        SaveQueueAsPlaylistDialog(
+            initialName = saveQueueName,
+            onConfirm = { name -> onSaveQueueAsPlaylist(name, queueSaveTracks.map { it.id }) },
+            onDismiss = { showSaveQueueDialog = false }
         )
     }
 }
@@ -3740,12 +3768,17 @@ private fun FullPlayerScreen(
     onOpenCrossfade: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     replayGainEnabled: Boolean,
-    onToggleReplayGain: () -> Unit
+    onToggleReplayGain: () -> Unit,
+    nextTrackLabel: String? = null,
+    onSaveQueueAsPlaylist: ((String, List<Long>) -> Boolean)? = null,
+    saveQueueIds: List<Long> = emptyList(),
+    saveQueueSuggestedName: String = "Fila atual"
 ) {
     val duration = track.duration.coerceAtLeast(1L)
     val context = LocalContext.current
     val coverAccent = rememberCoverAccent(track, 256)
     var showTrackInfo by remember { mutableStateOf(false) }
+    var showSaveQueueDialog by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
             .background(Background).padding(horizontal = 24.dp, vertical = 18.dp),
@@ -3760,20 +3793,23 @@ private fun FullPlayerScreen(
                 Icon(Icons.Rounded.QueueMusic, contentDescription = "Abrir fila", tint = Accent)
             }
             OverflowActionsMenu(
-                actions = listOf(
-                    (if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite,
-                    "Compartilhar" to { shareTrack(context, track) },
-                    "Definir como toque" to { setTrackAsRingtone(context, track) },
-                    "Informações" to { showTrackInfo = true },
-                    "Letras sincronizadas" to onOpenLyrics,
-                    "Equalizador" to onOpenEqualizer,
-                    "Áudio espacial" to onOpenSpatialAudio,
-                    "Crossfade" to onOpenCrossfade,
-                    "Velocidade: ${playbackSpeed}x" to onCycleSpeed,
-                    "Temporizador de desligamento" to onOpenSleepTimer,
-                    (if (replayGainEnabled) "Desativar normalização de volume" else "Ativar ReplayGain") to onToggleReplayGain,
-                    "Fechar player" to onClose
-                )
+                actions = buildList {
+                    add((if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") to onToggleFavorite)
+                    add("Compartilhar" to { shareTrack(context, track) })
+                    add("Definir como toque" to { setTrackAsRingtone(context, track) })
+                    add("Informações" to { showTrackInfo = true })
+                    if (onSaveQueueAsPlaylist != null && saveQueueIds.isNotEmpty()) {
+                        add("Salvar como playlist" to { showSaveQueueDialog = true })
+                    }
+                    add("Letras sincronizadas" to onOpenLyrics)
+                    add("Equalizador" to onOpenEqualizer)
+                    add("Áudio espacial" to onOpenSpatialAudio)
+                    add("Crossfade" to onOpenCrossfade)
+                    add("Velocidade: ${playbackSpeed}x" to onCycleSpeed)
+                    add("Temporizador de desligamento" to onOpenSleepTimer)
+                    add((if (replayGainEnabled) "Desativar normalização de volume" else "Ativar ReplayGain") to onToggleReplayGain)
+                    add("Fechar player" to onClose)
+                }
             )
         }
         Spacer(Modifier.weight(0.6f))
@@ -3821,7 +3857,18 @@ private fun FullPlayerScreen(
                 )
             }
         }
+        if (nextTrackLabel != null) {
+            Spacer(Modifier.height(10.dp))
+            Text("Próxima: $nextTrackLabel", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Spacer(Modifier.weight(0.8f))
+    }
+    if (showSaveQueueDialog && onSaveQueueAsPlaylist != null) {
+        SaveQueueAsPlaylistDialog(
+            initialName = saveQueueSuggestedName,
+            onConfirm = { name -> onSaveQueueAsPlaylist(name, saveQueueIds) },
+            onDismiss = { showSaveQueueDialog = false }
+        )
     }
     if (showTrackInfo) {
         AlertDialog(
