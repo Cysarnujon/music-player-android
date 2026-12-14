@@ -32,6 +32,8 @@ object MetadataLookupService {
     // and albums across many tracks, so each is resolved only once.
     private val artistGenreCache = mutableMapOf<String, String?>()
     private val albumDetailsCache = mutableMapOf<Long, Pair<String, String>>()
+    private const val USER_AGENT =
+        "NexusMusic/1.0 (+https://github.com/Cysarnujon/music-player-android)"
     suspend fun search(title: String, artist: String, includeItunesFallback: Boolean = true): List<MetadataSuggestion> =
         withContext(Dispatchers.IO) {
             val results = mutableListOf<MetadataSuggestion>()
@@ -237,7 +239,7 @@ object MetadataLookupService {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("User-Agent", "NexusMusic/1.0 (+https://github.com/Cysarnujon/music-player-android)")
+            setRequestProperty("User-Agent", USER_AGENT)
         }
         try {
             if (connection.responseCode !in 200..299) return@runCatching null
@@ -251,7 +253,7 @@ object MetadataLookupService {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("User-Agent", "NexusMusic/1.0 (+https://github.com/Cysarnujon/music-player-android)")
+            setRequestProperty("User-Agent", USER_AGENT)
         }
         try {
             check(connection.responseCode in 200..299) { "HTTP ${connection.responseCode}" }
