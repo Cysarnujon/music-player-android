@@ -67,7 +67,9 @@ object MetadataLookupService {
         }
 
     internal fun normalizeName(value: String): String =
-        Normalizer.normalize(value.lowercase().trim(), Normalizer.Form.NFD)
+        // "&" -> "e" so duo names ("Henrique & Juliano") match the curated
+        // keys written with "e" ("henrique e juliano").
+        Normalizer.normalize(value.lowercase().replace("&", " e ").trim(), Normalizer.Form.NFD)
             .replace(Regex("\\p{Mn}+"), "")
             .replace(Regex("\\s+"), " ")
 

@@ -39,6 +39,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
@@ -130,6 +134,15 @@ fun MetadataEditorScreen(
     var pendingUriToLoad by remember { mutableStateOf<Uri?>(null) }
     var showBlankedWarning by remember { mutableStateOf(false) }
     var blankedLabels by remember { mutableStateOf<List<String>>(emptyList()) }
+    // "Genre by artist" batch apply (see the card in the form below).
+    var genreArtistTarget by rememberSaveable { mutableStateOf("") }
+    var artistGenreInput by rememberSaveable { mutableStateOf("") }
+    var showArtistPicker by remember { mutableStateOf(false) }
+    var artistPickerQuery by rememberSaveable { mutableStateOf("") }
+    var pendingArtistGenreAfterGrant by rememberSaveable { mutableStateOf(false) }
+    var genreApplyJob by remember { mutableStateOf<Job?>(null) }
+    var genreApplyProgress by remember { mutableStateOf(0 to 0) }
+    var genreApplyResult by rememberSaveable { mutableStateOf("") }
 
     fun currentFieldValues(): List<String> = listOf(
         title, artist, album, genre, year, albumArtist, composer,
@@ -143,6 +156,38 @@ fun MetadataEditorScreen(
 
     fun markLoadedSnapshot(values: List<String> = currentFieldValues()) {
         loadedSnapshot = snapshotOf(values)
+    }
+
+    // --- Genre-by-artist batch helpers -------------------------------------
+    // Target defaults to the primary artist of the loaded track; choosing
+    // an artist in the picker overrides it explicitly.
+    fun effectiveGenreArtist(): String = when {
+        genreArtistTarget.isNotBlank() -> genreArtistTarget
+        selectedTrack != null -> ArtistNames.primaryArtistOf(selectedTrack!!)
+        selectedUri != null -> ArtistNames.primaryArtistOf(artist, title)
+        else -> ""
+    }
+
+    fun tracksOfGenreArtist(name: String): List<MusicTrack> =
+        if (name.isBlank()) emptyList()
+        else libraryTracks.filter { ArtistNames.primaryArtistOf(it) == name }
+
+    fun suggestedGenreForArtist(name: String, artistTracks: List<MusicTrack>): String? =
+        MetadataLookupService.curatedArtistGenres[MetadataLookupService.normalizeName(name)]
+            ?: artistTracks.map { it.genre.trim() }
+                .filter { it.isNotEmpty() && !MetadataLookupService.isGenericGenre(it) }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+
+    val genreTargetName = effectiveGenreArtist()
+    val genreTargetTracks = remember(libraryTracks, genreTargetName) {
+        tracksOfGenreArtist(genreTargetName)
+    }
+    val genreTargetSuggestion = remember(genreTargetName, genreTargetTracks) {
+        suggestedGenreForArtist(genreTargetName, genreTargetTracks)
+    }
+    val genreTargetCurrentGenres = remember(genreTargetTracks) {
+        genreTargetTracks.groupingBy { it.genre.ifBlank { "Gênero não informado" } }
+            .eachCount().entries.sortedByDescending { it.value }.take(3)
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -474,6 +519,167 @@ fun MetadataEditorScreen(
 
     performSave = { proceedSave() }
 
+    // --- Genre-by-artist batch apply --------------------------------------
+    // Holder indirection like performSave: the consent launcher (declared
+    // first) dispatches here, assigned after performArtistGenreApply.
+    var performArtistGenreApplyRef: () -> Unit = {}
+
+    val artistGenreWriteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (pendingArtistGenreAfterGrant) {
+            pendingArtistGenreAfterGrant = false
+            if (result.resultCode == Activity.RESULT_OK) {
+                performArtistGenreApplyRef()
+            } else {
+                genreApplyResult = "Permissão de escrita cancelada. Nada foi alterado."
+                status = genreApplyResult
+                Toast.makeText(context, "Permissão de escrita cancelada.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun requestArtistGenreApply() {
+        val targetName = effectiveGenreArtist().trim()
+        val desiredGenre = artistGenreInput.trim()
+        if (targetName.isBlank() || desiredGenre.isBlank()) {
+            genreApplyResult = "Escolha um artista e informe o gênero para aplicar."
+            status = genreApplyResult
+            return
+        }
+        val targets = tracksOfGenreArtist(targetName)
+            .filter { !it.genre.equals(desiredGenre, ignoreCase = true) }
+        if (targets.isEmpty()) {
+            genreApplyResult =
+                "Todas as ${tracksOfGenreArtist(targetName).size} músicas de $targetName já estão com o gênero “$desiredGenre”."
+            status = genreApplyResult
+            return
+        }
+        val mediaUris = targets.map { it.uri }
+            .filter { it.toString().startsWith("content://media/") }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mediaUris.isNotEmpty()) {
+            val requested = runCatching {
+                val request = MediaStore.createWriteRequest(context.contentResolver, mediaUris)
+                pendingArtistGenreAfterGrant = true
+                artistGenreWriteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                true
+            }.getOrDefault(false)
+            if (!requested) {
+                pendingArtistGenreAfterGrant = false
+                genreApplyResult = "Não foi possível solicitar permissão de escrita para o lote."
+                status = genreApplyResult
+            }
+        } else {
+            performArtistGenreApplyRef()
+        }
+    }
+
+    fun performArtistGenreApply() {
+        val targetName = effectiveGenreArtist().trim()
+        val desiredGenre = artistGenreInput.trim()
+        if (targetName.isBlank() || desiredGenre.isBlank()) return
+        val targets = tracksOfGenreArtist(targetName)
+            .filter { !it.genre.equals(desiredGenre, ignoreCase = true) }
+        if (targets.isEmpty()) return
+        busy = true
+        genreApplyProgress = 0 to targets.size
+        genreApplyResult = ""
+        genreApplyJob = scope.launch {
+            try {
+                var applied = 0
+                val appliedUris = mutableListOf<Uri>()
+                val savedPaths = mutableListOf<String>()
+                val failures = mutableListOf<String>()
+                var cancelled = false
+                for ((index, track) in targets.withIndex()) {
+                    genreApplyProgress = index to targets.size
+                    if (!isActive) { cancelled = true; break }
+                    var failureMessage: String? = null
+                    var savedPath: String? = null
+                    var success = false
+                    try {
+                        success = withContext(Dispatchers.IO) {
+                            var temp: File? = null
+                            var writeBackStarted = false
+                            try {
+                                temp = copyToCache(context, track.uri)
+                                val audio = AudioFileIO.read(temp)
+                                val tag = audio.tagOrCreateAndSetDefault
+                                writeField(tag, FieldKey.GENRE, desiredGenre)
+                                audio.commit()
+                                writeBackStarted = true
+                                writeTempBackToUri(context, track.uri, temp)
+                                savedPath = runCatching {
+                                    context.contentResolver.query(
+                                        track.uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null
+                                    )?.use { cursor ->
+                                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                                    }
+                                }.getOrNull()
+                                temp.delete()
+                                true
+                            } catch (e: Exception) {
+                                failureMessage =
+                                    "${track.title} — ${e.message?.take(140) ?: "erro desconhecido"}"
+                                // Before write-back the original is untouched,
+                                // so the temp is disposable. Once write-back
+                                // started the original may be truncated and
+                                // the temp stays in cache as recovery copy.
+                                if (!writeBackStarted) temp?.delete()
+                                false
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        cancelled = true
+                        break
+                    }
+                    if (success) {
+                        applied++
+                        appliedUris += track.uri
+                        savedPath?.let { savedPaths += it }
+                    } else if (failureMessage != null) {
+                        failures += failureMessage!!
+                    }
+                    if (!isActive) { cancelled = true; break }
+                }
+                genreApplyProgress = targets.size to targets.size
+                val summary = buildString {
+                    if (cancelled) append("Aplicação cancelada: ")
+                    append("Gênero “$desiredGenre” aplicado em $applied de ${targets.size} músicas de $targetName.")
+                    if (failures.isNotEmpty()) {
+                        append("\nFalhas (${failures.size}):")
+                        failures.take(3).forEach { append("\n• $it") }
+                        if (failures.size > 3) append("\n• …e mais ${failures.size - 3}")
+                    }
+                }
+                genreApplyResult = summary
+                status = summary.lineSequence().first()
+                if (selectedUri != null && selectedUri in appliedUris) {
+                    genre = desiredGenre
+                }
+                if (savedPaths.isNotEmpty()) {
+                    MediaScannerConnection.scanFile(context, savedPaths.toTypedArray(), null) { _, _ ->
+                        onLibraryModified()
+                    }
+                } else if (applied > 0) {
+                    onLibraryModified()
+                }
+                Toast.makeText(
+                    context,
+                    if (cancelled) "Aplicação cancelada ($applied/${targets.size})"
+                    else "Gêneros atualizados: $applied/${targets.size}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                busy = false
+                genreApplyJob = null
+                genreApplyProgress = 0 to 0
+            }
+        }
+    }
+
+    performArtistGenreApplyRef = { performArtistGenreApply() }
+
     fun closeFile() {
         loadedSnapshot = null
         selectedUri = null
@@ -520,6 +726,83 @@ fun MetadataEditorScreen(
                 }
             }
             Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
+        }
+        if (libraryTracks.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Gênero por artista", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
+                Text(
+                    "Aplica um gênero a todas as músicas do mesmo artista principal. As participações (feat.) não são alteradas — cada faixa mantém seus outros créditos.",
+                    color = Color(0xFF9298A5), fontSize = 12.sp
+                )
+                Text(
+                    "Artista: ${genreTargetName.ifBlank { "—" }} • ${genreTargetTracks.size} músicas",
+                    color = Color.White, fontWeight = FontWeight.SemiBold
+                )
+                if (genreTargetCurrentGenres.isNotEmpty()) {
+                    Text(
+                        "Gêneros atuais: " + genreTargetCurrentGenres.joinToString(", ") { "${it.key} (${it.value})" },
+                        color = Color(0xFF9298A5), fontSize = 11.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = { showArtistPicker = true },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Escolher artista")
+                }
+                OutlinedTextField(
+                    value = artistGenreInput,
+                    onValueChange = { artistGenreInput = it },
+                    label = { Text("Gênero para todas as músicas desse artista") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                genreTargetSuggestion?.let { suggestion ->
+                    TextButton(
+                        onClick = { artistGenreInput = suggestion },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Usar sugestão: $suggestion", color = Color(0xFFB6F36B))
+                    }
+                }
+                Button(
+                    onClick = ::requestArtistGenreApply,
+                    enabled = !busy && genreTargetName.isNotBlank() && artistGenreInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Aplicar gênero a todas as músicas do artista")
+                }
+                if (busy && genreApplyProgress.second > 0) {
+                    LinearProgressIndicator(
+                        progress = {
+                            if (genreApplyProgress.second == 0) 0f
+                            else genreApplyProgress.first.toFloat() / genreApplyProgress.second.toFloat()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = Color(0xFFB6F36B),
+                        trackColor = Color(0xFF343A45)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${genreApplyProgress.first}/${genreApplyProgress.second} faixas…",
+                            color = Color(0xFF9298A5), fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { genreApplyJob?.cancel() }) {
+                            Text("Cancelar", color = Color(0xFFB6F36B))
+                        }
+                    }
+                }
+                if (genreApplyResult.isNotBlank()) {
+                    Text(genreApplyResult, color = Color(0xFF9298A5), fontSize = 12.sp)
+                }
+            }
         }
         if (selectedUri != null) {
             Column(
@@ -673,6 +956,69 @@ fun MetadataEditorScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showLibraryPicker = false }) { Text("Fechar") } }
+        )
+    }
+
+    if (showArtistPicker) {
+        AlertDialog(
+            onDismissRequest = { showArtistPicker = false },
+            title = { Text("Escolher artista") },
+            text = {
+                Column(Modifier.fillMaxWidth().height(460.dp)) {
+                    OutlinedTextField(
+                        value = artistPickerQuery,
+                        onValueChange = { artistPickerQuery = it },
+                        label = { Text("Buscar artista") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val pickerQuery = artistPickerQuery.trim().lowercase()
+                    val artistCounts = remember(libraryTracks, pickerQuery) {
+                        libraryTracks.groupBy { ArtistNames.primaryArtistOf(it) }.entries
+                            .filter { (name, _) -> pickerQuery.isBlank() || name.lowercase().contains(pickerQuery) }
+                            .sortedWith(
+                                compareByDescending<Map.Entry<String, List<MusicTrack>>> { it.value.size }
+                                    .thenBy { it.key }
+                            )
+                            .take(100)
+                            .map { (name, artistTracks) -> name to artistTracks.size }
+                    }
+                    if (artistCounts.isEmpty()) {
+                        Text("Nenhum artista encontrado.", color = Color(0xFF9298A5), fontSize = 12.sp)
+                    } else {
+                        Text(
+                            if (artistCounts.size >= 100) "Mostrando os 100 primeiros — digite para filtrar."
+                            else "${artistCounts.size} artista(s)",
+                            color = Color(0xFF9298A5), fontSize = 11.sp,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                            items(artistCounts, key = { it.first }) { (name, count) ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            genreArtistTarget = name
+                                            if (artistGenreInput.isBlank()) {
+                                                suggestedGenreForArtist(name, tracksOfGenreArtist(name))
+                                                    ?.let { artistGenreInput = it }
+                                            }
+                                            showArtistPicker = false
+                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("$count músicas", color = Color(0xFF9298A5), fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showArtistPicker = false }) { Text("Fechar") } }
         )
     }
 }
