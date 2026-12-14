@@ -2664,19 +2664,39 @@ private fun HomeScreen(
             }
         }
         item {
+            val collectionCards = listOf(
+                CollectionShelfCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", tracks.firstOrNull()) { onOpenCollection("Músicas", "") },
+                CollectionShelfCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", homeMixes.firstOrNull { it.category == MixCategory.ALBUM }?.tracks?.firstOrNull() ?: tracks.firstOrNull()) { onOpenCollection("Álbuns", "") },
+                CollectionShelfCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", topArtists.firstOrNull()?.second ?: tracks.firstOrNull()) { onOpenCollection("Artistas", "") },
+                CollectionShelfCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", homeMixes.firstOrNull { it.category == MixCategory.GENERO }?.tracks?.firstOrNull() ?: tracks.firstOrNull()) { onOpenCollection("Gêneros", "") },
+                CollectionShelfCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", homeMixes.firstOrNull { it.category == MixCategory.ANO }?.tracks?.firstOrNull() ?: tracks.firstOrNull()) { onOpenCollection("Ano", "") },
+                CollectionShelfCard(
+                    "Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists",
+                    playlists.values.firstNotNullOfOrNull { ids -> ids.firstNotNullOfOrNull { tracksById[it] } }
+                ) { onOpenPlaylists(null) }
+            )
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("SUA COLEÇÃO", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Músicas", Icons.Rounded.MusicNote, "${tracks.size} faixas", Modifier.weight(1f)) { onOpenCollection("Músicas", "") }
-                    QuickCard("Álbuns", Icons.Rounded.Album, "$albumCount álbuns", Modifier.weight(1f)) { onOpenCollection("Álbuns", "") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Artistas", Icons.Rounded.Person, "$artistCount artistas", Modifier.weight(1f)) { onOpenCollection("Artistas", "") }
-                    QuickCard("Gêneros", Icons.Rounded.Category, "$genreCount gêneros", Modifier.weight(1f)) { onOpenCollection("Gêneros", "") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    QuickCard("Ano", Icons.Rounded.CalendarMonth, "$yearCount anos", Modifier.weight(1f)) { onOpenCollection("Ano", "") }
-                    QuickCard("Playlists", Icons.Rounded.QueueMusic, "${playlists.size} playlists", Modifier.weight(1f)) { onOpenPlaylists(null) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(collectionCards, key = { it.label }) { card ->
+                        Column(Modifier.width(140.dp).clickable { card.onClick() }) {
+                            val representative = card.representative
+                            if (representative != null) {
+                                TrackArtwork(representative, Modifier.fillMaxWidth().aspectRatio(1f), card.icon, maxDimension = 256)
+                            } else {
+                                Box(
+                                    Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(AccentTint)
+                                        .border(1.dp, Hairline, RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(card.icon, null, tint = Accent, modifier = Modifier.size(40.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(card.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(card.detail, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
@@ -2701,23 +2721,13 @@ private fun HomeScreen(
     }
 }
 
-@Composable
-private fun QuickCard(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    detail: String,
-    modifier: Modifier,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(icon, null, tint = Accent, modifier = Modifier.size(23.dp))
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        Text(detail, color = Muted, fontSize = 10.sp)
-    }
-}
+private data class CollectionShelfCard(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val detail: String,
+    val representative: MusicTrack?,
+    val onClick: () -> Unit
+)
 
 @Composable
 private fun HomeQuickPick(
