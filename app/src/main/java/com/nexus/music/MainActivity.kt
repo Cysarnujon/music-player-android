@@ -1298,6 +1298,8 @@ private fun NexusMusicApp() {
                 PlaybackStatsScreen(
                     modifier = Modifier.padding(padding),
                     entries = historyEntries,
+                    tracks = tracks,
+                    onPlayTrack = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     onClear = {
                         PlaybackHistoryStore.clear(context)
                         historyEntries = emptyList()

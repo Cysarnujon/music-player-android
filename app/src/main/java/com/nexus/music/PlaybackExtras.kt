@@ -7,7 +7,9 @@ import java.io.File
 import android.provider.OpenableColumns
 import android.util.LruCache
 import kotlin.math.pow
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -364,8 +368,17 @@ fun LyricsScreen(
 fun PlaybackStatsScreen(
     modifier: Modifier = Modifier,
     entries: List<PlaybackHistoryEntry>,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    tracks: List<MusicTrack> = emptyList(),
+    onPlayTrack: (MusicTrack, List<MusicTrack>) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    fun onEntryClick(entry: PlaybackHistoryEntry) {
+        val track = tracksById[entry.trackId]
+        if (track != null) onPlayTrack(track, tracks)
+        else Toast.makeText(context, "Faixa não encontrada", Toast.LENGTH_SHORT).show()
+    }
     val topTracks = remember(entries) {
         entries.groupBy { it.trackId }.map { (_, plays) -> plays.first() to plays.size }
             .sortedByDescending { it.second }.take(10)
@@ -394,7 +407,9 @@ fun PlaybackStatsScreen(
             } else {
                 items(topTracks) { (entry, count) ->
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface).padding(12.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface)
+                            .clickable(role = Role.Button, onClickLabel = "Reproduzir ${entry.title}") { onEntryClick(entry) }
+                            .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -407,7 +422,11 @@ fun PlaybackStatsScreen(
             }
             item { Text("Tocadas recentemente", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
             items(entries.take(30)) { entry ->
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ExtrasSurface).padding(11.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ExtrasSurface)
+                        .clickable(role = Role.Button, onClickLabel = "Reproduzir ${entry.title}") { onEntryClick(entry) }
+                        .padding(11.dp)
+                ) {
                     Text(entry.title, color = Color.White, fontSize = 13.sp, maxLines = 1)
                     Text("${entry.artist} · ${entry.album}", color = ExtrasMuted, fontSize = 10.sp, maxLines = 1)
                 }

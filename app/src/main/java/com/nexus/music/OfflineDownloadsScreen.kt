@@ -6,9 +6,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import android.widget.Toast
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,8 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -30,12 +34,31 @@ fun OfflineDownloadsScreen(
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var downloads by remember { mutableStateOf(emptyList<OfflineTrack>()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            downloads = withContext(Dispatchers.IO) { NexusDownloadStore.all(context) }
-            delay(900L)
+    fun refreshDownloads() {
+        scope.launch { downloads = withContext(Dispatchers.IO) { NexusDownloadStore.all(context) } }
+    }
+    val downloadManager = remember(context) { NexusDownloadStore.manager(context) }
+    DisposableEffect(downloadManager) {
+        val listener = object : DownloadManager.Listener {
+            override fun onInitialized(downloadManager: DownloadManager) {
+                refreshDownloads()
+            }
+
+            override fun onDownloadChanged(downloadManager: DownloadManager, download: Download, finalException: Exception?) {
+                refreshDownloads()
+            }
+
+            override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+                refreshDownloads()
+            }
         }
+        downloadManager.addListener(listener)
+        onDispose { downloadManager.removeListener(listener) }
+    }
+    LaunchedEffect(Unit) {
+        downloads = withContext(Dispatchers.IO) { NexusDownloadStore.all(context) }
     }
     Column(modifier.fillMaxSize().background(Color(0xFF0B0D12)).padding(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -82,12 +105,40 @@ fun OfflineDownloadsScreen(
                                 Text("${entry.track.artist} · ${entry.track.album}", color = Color(0xFF9298A5), fontSize = 10.sp, maxLines = 1)
                                 Text(status, color = if (item.state == Download.STATE_COMPLETED) Color(0xFFB6F36B) else Color(0xFF9298A5), fontSize = 10.sp)
                             }
-                            if (item.state == Download.STATE_COMPLETED) {
+                            val actions = NexusDownloadStore.downloadActionsFor(item.state, item.stopReason)
+                            if (DownloadAction.Pause in actions) {
+                                IconButton(onClick = {
+                                    runCatching { NexusDownloadStore.pause(context, item.request.id) }
+                                        .onFailure { Toast.makeText(context, "Não foi possível pausar o download.", Toast.LENGTH_SHORT).show() }
+                                }) {
+                                    Icon(Icons.Rounded.Pause, "Pausar download", tint = Color(0xFF9298A5))
+                                }
+                            }
+                            if (DownloadAction.Resume in actions) {
+                                IconButton(onClick = {
+                                    runCatching { NexusDownloadStore.resume(context, item.request.id) }
+                                        .onFailure { Toast.makeText(context, "Não foi possível retomar o download.", Toast.LENGTH_SHORT).show() }
+                                }) {
+                                    Icon(Icons.Rounded.PlayArrow, "Retomar download", tint = Color(0xFFB6F36B))
+                                }
+                            }
+                            if (DownloadAction.Retry in actions) {
+                                IconButton(onClick = {
+                                    runCatching { NexusDownloadStore.retry(context, item.request) }
+                                        .onFailure { Toast.makeText(context, "Não foi possível repetir o download.", Toast.LENGTH_SHORT).show() }
+                                }) {
+                                    Icon(Icons.Rounded.Refresh, "Repetir download", tint = Color(0xFF9298A5))
+                                }
+                            }
+                            if (DownloadAction.Play in actions) {
                                 IconButton(onClick = { onPlay(entry.track, downloads.filter { it.download.state == Download.STATE_COMPLETED }.map { it.track }) }) {
                                     Icon(Icons.Rounded.PlayArrow, "Reproduzir offline", tint = Color(0xFFB6F36B))
                                 }
                             }
-                            IconButton(onClick = { NexusDownloadStore.remove(context, item.request.id) }) {
+                            IconButton(
+                                onClick = { NexusDownloadStore.remove(context, item.request.id) },
+                                enabled = DownloadAction.Remove in actions
+                            ) {
                                 Icon(Icons.Rounded.DeleteOutline, "Remover download", tint = Color(0xFF9298A5))
                             }
                         }
