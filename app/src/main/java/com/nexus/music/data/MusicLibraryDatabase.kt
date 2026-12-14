@@ -16,6 +16,7 @@ import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.paging.PagingSource
+import com.nexus.music.ArtistNames
 import com.nexus.music.MusicTrack
 import android.net.Uri
 
@@ -74,6 +75,21 @@ data class MusicTrackEntity(
     }
 }
 
+/**
+ * Every credited artist of a track (main + featured, parsed from the raw
+ * artist field and title by [ArtistNames]), so artist groups include
+ * featured artists instead of only the raw combined credit string.
+ */
+@Entity(
+    tableName = "track_artists",
+    primaryKeys = ["trackId", "artistName"],
+    indices = [Index(value = ["artistName"])]
+)
+data class TrackArtistEntity(
+    val trackId: Long,
+    val artistName: String
+)
+
 data class MusicGroupCount(
     val name: String,
     val trackCount: Int
@@ -117,7 +133,7 @@ interface MusicTrackDao {
     @Query("SELECT COUNT(DISTINCT album) FROM music_tracks WHERE TRIM(album) != ''")
     suspend fun countDistinctAlbums(): Int
 
-    @Query("SELECT COUNT(DISTINCT artist) FROM music_tracks WHERE TRIM(artist) != ''")
+    @Query("SELECT COUNT(DISTINCT artistName) FROM track_artists")
     suspend fun countDistinctArtists(): Int
 
     @Query("SELECT COUNT(DISTINCT genre) FROM music_tracks WHERE TRIM(genre) != ''")
@@ -126,7 +142,7 @@ interface MusicTrackDao {
     @Query("SELECT COUNT(DISTINCT year) FROM music_tracks WHERE year > 0")
     suspend fun countDistinctYears(): Int
 
-    @Query("SELECT CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT artistName AS name, COUNT(*) AS trackCount FROM track_artists WHERE artistName LIKE '%' || :query || '%' GROUP BY artistName ORDER BY name COLLATE NOCASE ASC")
     suspend fun searchArtistGroups(query: String): List<MusicGroupCount>
 
     @Query("SELECT CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
@@ -141,7 +157,7 @@ interface MusicTrackDao {
     @Query("SELECT CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
     fun albumGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
 
-    @Query("SELECT CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
+    @Query("SELECT artistName AS name, COUNT(*) AS trackCount FROM track_artists GROUP BY artistName ORDER BY name COLLATE NOCASE ASC")
     fun artistGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
 
     @Query("SELECT CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
@@ -156,7 +172,7 @@ interface MusicTrackDao {
     @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) = :group ORDER BY title COLLATE NOCASE ASC")
     fun albumTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
 
-    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(artist) = '' THEN 'Artista desconhecido' ELSE artist END) = :group ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT music_tracks.* FROM music_tracks INNER JOIN track_artists ON track_artists.trackId = music_tracks.id WHERE track_artists.artistName = :group ORDER BY music_tracks.title COLLATE NOCASE ASC")
     fun artistTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
 
     @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END) = :group ORDER BY title COLLATE NOCASE ASC")
@@ -171,26 +187,62 @@ interface MusicTrackDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(tracks: List<MusicTrackEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrackArtists(rows: List<TrackArtistEntity>)
+
+    @Query("SELECT COUNT(*) FROM track_artists")
+    suspend fun countTrackArtists(): Int
+
     @Query("DELETE FROM music_tracks")
     suspend fun deleteAll()
 
     @Query("DELETE FROM music_tracks WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
 
+    @Query("DELETE FROM track_artists WHERE trackId IN (:ids)")
+    suspend fun deleteTrackArtistsByIds(ids: List<Long>)
+
+    @Query("DELETE FROM track_artists")
+    suspend fun deleteAllTrackArtists()
+
+    /**
+     * Applies a track diff together with its parsed-artist index rows.
+     * With [rebuildArtistIndex] (first sync after the schema migration)
+     * the whole index is rebuilt from [trackArtists]; otherwise only the
+     * rows of deleted/upserted tracks are replaced.
+     */
     @Transaction
-    suspend fun applyDiff(deleteIds: List<Long>, upserts: List<MusicTrackEntity>) {
-        deleteIds.chunked(500).forEach { deleteByIds(it) }
+    suspend fun applyDiff(
+        deleteIds: List<Long>,
+        upserts: List<MusicTrackEntity>,
+        trackArtists: List<TrackArtistEntity>,
+        rebuildArtistIndex: Boolean
+    ) {
+        deleteIds.chunked(500).forEach {
+            deleteByIds(it)
+            deleteTrackArtistsByIds(it)
+        }
+        if (rebuildArtistIndex) {
+            deleteAllTrackArtists()
+        } else {
+            upserts.map { it.id }.chunked(500).forEach { deleteTrackArtistsByIds(it) }
+        }
         upserts.chunked(500).forEach { insertAll(it) }
+        trackArtists.chunked(500).forEach { insertTrackArtists(it) }
     }
 
     @Transaction
     suspend fun replaceAll(tracks: List<MusicTrackEntity>) {
         deleteAll()
+        deleteAllTrackArtists()
         tracks.chunked(500).forEach { insertAll(it) }
+        tracks.flatMap { entity ->
+            ArtistNames.allArtistsOf(entity.toMusicTrack()).map { TrackArtistEntity(entity.id, it) }
+        }.chunked(500).forEach { insertTrackArtists(it) }
     }
 }
 
-@Database(entities = [MusicTrackEntity::class], version = 2, exportSchema = false)
+@Database(entities = [MusicTrackEntity::class, TrackArtistEntity::class], version = 3, exportSchema = false)
 abstract class MusicLibraryDatabase : RoomDatabase() {
     abstract fun musicTrackDao(): MusicTrackDao
 
@@ -203,6 +255,23 @@ abstract class MusicLibraryDatabase : RoomDatabase() {
             }
         }
 
+        // Adds the parsed-artist index table only; existing rows/playlists
+        // are untouched. The index is backfilled from MediaStore data on
+        // the next synchronizeFromMediaStore (see LocalMusicRepository).
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS track_artists (" +
+                        "trackId INTEGER NOT NULL, artistName TEXT NOT NULL, " +
+                        "PRIMARY KEY(trackId, artistName))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_track_artists_artistName " +
+                        "ON track_artists (artistName)"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: MusicLibraryDatabase? = null
 
         fun getInstance(context: Context): MusicLibraryDatabase =
@@ -211,7 +280,7 @@ abstract class MusicLibraryDatabase : RoomDatabase() {
                     context.applicationContext,
                     MusicLibraryDatabase::class.java,
                     "nexus_music_library.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
     }
 }

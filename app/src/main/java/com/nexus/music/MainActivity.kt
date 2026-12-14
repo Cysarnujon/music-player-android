@@ -342,8 +342,13 @@ private fun NexusMusicApp() {
             }
             // Persist only a fully completed MediaStore scan; never replace the cache on failure.
             // Skip the delete-all/insert-all rewrite when the scan matches the cached
-            // index exactly, instead of rewriting the whole table on every launch.
-            if (refreshedTracks != cachedTracks) {
+            // index exactly, instead of rewriting the whole table on every launch —
+            // except right after the artist-index migration, when the index still
+            // needs its one-time backfill from this scan.
+            val needsArtistIndex = withContext(Dispatchers.IO) {
+                runCatching { musicRepository.artistIndexIsEmpty() }.getOrDefault(false)
+            }
+            if (refreshedTracks != cachedTracks || needsArtistIndex) {
                 withContext(Dispatchers.IO) {
                     runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
                 }
@@ -1773,7 +1778,11 @@ private fun HomeScreen(
                 // One concrete entry per matching artist/album/genre/year, so
                 // choosing a result opens that exact group's list in Biblioteca.
                 val groups = listOf(
-                    "Artistas" to music.groupBy { it.artist },
+                    // Featured artists get their own group: a track counts
+                    // toward every artist credited in its metadata/title.
+                    "Artistas" to music.flatMap { track ->
+                        ArtistNames.allArtistsOf(track).map { it to track }
+                    }.groupBy({ it.first }, { it.second }),
                     "Álbuns" to music.groupBy { it.album },
                     "Gêneros" to music.groupBy { it.genre },
                     "Ano" to music.filter { it.year > 0 }.groupBy { it.year.toString() }
@@ -1852,9 +1861,19 @@ private fun HomeScreen(
     }
     val listenAgainTracks = remember(listenAgain) { listenAgain.map { it.first } }
     val topArtists = remember(tracks, historyEntries, tracksById) {
-        val playedCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.artist }.eachCount()
-        val playedArtists = playedCounts.entries.filter { it.key != null }.sortedByDescending { it.value }.mapNotNull { it.key }
-        val byArtist = tracks.groupBy { it.artist }
+        // Every credited artist counts: plays of "A feat. B" credit both.
+        val playedCounts = mutableMapOf<String, Int>()
+        historyEntries.forEach { entry ->
+            tracksById[entry.trackId]?.let { track ->
+                ArtistNames.allArtistsOf(track).forEach { name ->
+                    playedCounts[name] = (playedCounts[name] ?: 0) + 1
+                }
+            }
+        }
+        val playedArtists = playedCounts.entries.sortedByDescending { it.value }.map { it.key }
+        val byArtist = tracks.flatMap { track ->
+            ArtistNames.allArtistsOf(track).map { it to track }
+        }.groupBy({ it.first }, { it.second })
         val libraryArtists = byArtist.entries.sortedByDescending { it.value.size }.map { it.key }
         (playedArtists + libraryArtists).distinct().take(10).mapNotNull { artistName ->
             byArtist[artistName]?.firstOrNull()?.let { artistName to it }
@@ -1885,7 +1904,11 @@ private fun HomeScreen(
         fun seededShuffle(seedPart: String): kotlin.random.Random =
             kotlin.random.Random(daySeed + seedPart.hashCode())
 
-        val artistCandidates = tracks.groupBy { it.artist }.entries
+        // Featured artists get their own mix: "A feat. B" counts for both.
+        val tracksByCreditedArtist = tracks.flatMap { track ->
+            ArtistNames.allArtistsOf(track).map { it to track }
+        }.groupBy({ it.first }, { it.second })
+        val artistCandidates = tracksByCreditedArtist.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<MusicTrack>>> { it.value.size }.thenBy { it.key })
             .map { (artistName, list) ->
                 MixCandidate(
@@ -1895,8 +1918,8 @@ private fun HomeScreen(
                     minTracks = 1
                 )
             }
-        val albumPlayCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.let { it.artist to it.album } }.eachCount()
-        val albumCandidates = tracks.groupBy { it.artist to it.album }.entries
+        val albumPlayCounts = historyEntries.groupingBy { entry -> tracksById[entry.trackId]?.let { ArtistNames.primaryArtistOf(it) to it.album } }.eachCount()
+        val albumCandidates = tracks.groupBy { ArtistNames.primaryArtistOf(it) to it.album }.entries
             .sortedWith(
                 compareByDescending<Map.Entry<Pair<String, String>, List<MusicTrack>>> {
                     albumPlayCounts[it.key] ?: 0
@@ -2565,7 +2588,7 @@ private fun CollectionScreen(
         return tracks.filter { track ->
             when (category) {
                 "Álbuns" -> track.album.ifBlank { "Álbum desconhecido" } == group
-                "Artistas" -> track.artist.ifBlank { "Artista desconhecido" } == group
+                "Artistas" -> ArtistNames.allArtistsOf(track).contains(group)
                 "Gêneros" -> track.genre.ifBlank { "Gênero não informado" } == group
                 "Ano" -> (if (track.year > 0) track.year.toString() else "Ano não informado") == group
                 "Pastas" -> track.folder.ifBlank { "Pasta desconhecida" } == group
