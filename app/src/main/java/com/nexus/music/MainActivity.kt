@@ -72,6 +72,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
@@ -1170,13 +1171,14 @@ private fun NexusMusicApp() {
         gesturesEnabled = !showFullPlayer,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = Background) {
+              Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState())) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp)) {
                     Text("NEXUS MUSIC", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Text("Acesso rápido", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
-                    label = { Text("Fila") },
+                    label = { Column { Text("Fila"); Text("Ordem e próximas músicas", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Fila",
                     onClick = { sideDestination = "Fila"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1184,7 +1186,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
-                    label = { Text("Equalizador") },
+                    label = { Column { Text("Equalizador"); Text("Bandas e perfil AutoEQ", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Equalizador",
                     onClick = { sideDestination = "Equalizador"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1192,7 +1194,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                    label = { Text("Áudio espacial") },
+                    label = { Column { Text("Áudio espacial"); Text("Som espacial da música", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Espacial",
                     onClick = { sideDestination = "Espacial"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1200,7 +1202,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.BlurOn, contentDescription = null) },
-                    label = { Text("Crossfade") },
+                    label = { Column { Text("Crossfade"); Text("Transição entre faixas", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Crossfade",
                     onClick = { sideDestination = "Crossfade"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1208,7 +1210,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.History, contentDescription = null) },
-                    label = { Text("Histórico e estatísticas") },
+                    label = { Column { Text("Histórico e estatísticas"); Text("Plays e mais tocadas", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Histórico",
                     onClick = { sideDestination = "Histórico"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1216,7 +1218,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Backup, contentDescription = null) },
-                    label = { Text("Backup e restauração") },
+                    label = { Column { Text("Backup e restauração"); Text("Cópia JSON dos dados", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Backup",
                     onClick = { sideDestination = "Backup"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1224,7 +1226,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
-                    label = { Text("Downloads offline") },
+                    label = { Column { Text("Downloads offline"); Text("Faixas de servidor offline", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Downloads",
                     onClick = { sideDestination = "Downloads"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1232,7 +1234,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
-                    label = { Text("Servidores de música") },
+                    label = { Column { Text("Servidores de música"); Text("Subsonic/Navidrome ou Jellyfin", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Servidores",
                     onClick = { sideDestination = "Servidores"; coroutineScope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -1240,7 +1242,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
-                    label = { Text("Biblioteca") },
+                    label = { Column { Text("Biblioteca"); Text("Todas as músicas locais", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == "Biblioteca" || (sideDestination == null && selectedTab == "Biblioteca"),
                     onClick = {
                         sideDestination = null
@@ -1252,7 +1254,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
-                    label = { Text("Playlists") },
+                    label = { Column { Text("Playlists"); Text("Suas listas e inteligentes", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == null && selectedTab == "Playlists",
                     onClick = {
                         sideDestination = null
@@ -1265,7 +1267,7 @@ private fun NexusMusicApp() {
                 )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                    label = { Text("Editor") },
+                    label = { Column { Text("Editor"); Text("Tags e capa da música", color = Muted, fontSize = 11.sp, maxLines = 1) } },
                     selected = sideDestination == null && selectedTab == "Editor",
                     onClick = {
                         sideDestination = null
@@ -1275,6 +1277,7 @@ private fun NexusMusicApp() {
                     modifier = Modifier.padding(horizontal = 12.dp),
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = AccentTint, selectedIconColor = Accent, selectedTextColor = Accent, unselectedIconColor = Muted, unselectedTextColor = Color.White)
                 )
+              }
             }
         }
       ) {
@@ -1784,9 +1787,23 @@ private fun PlaylistRow(
     name: String, count: Int, favorite: Boolean, onClick: () -> Unit,
     onRename: () -> Unit = {}, onDelete: () -> Unit = {}, smart: Boolean = false
 ) {
+    val monogramCodePoint = name.codePoints().filter { Character.isLetterOrDigit(it) }.findFirst()
+    val monogram = if (monogramCodePoint.isPresent) String(Character.toChars(monogramCodePoint.asInt)) else null
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Transparent).border(1.dp, Hairline, RoundedCornerShape(14.dp)).padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (smart) Icons.Rounded.AutoAwesome else if (favorite) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic, null, tint = Accent)
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(AccentTint)
+                    .border(1.dp, Hairline, RoundedCornerShape(10.dp))
+                    .clearAndSetSemantics { },
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    favorite -> Icon(Icons.Rounded.Favorite, null, tint = Accent, modifier = Modifier.size(20.dp))
+                    smart -> Icon(Icons.Rounded.AutoAwesome, null, tint = Accent, modifier = Modifier.size(20.dp))
+                    monogram != null -> Text(monogram, color = Accent, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    else -> Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(20.dp))
+                }
+            }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text("$count músicas", color = Muted, fontSize = 11.sp)
