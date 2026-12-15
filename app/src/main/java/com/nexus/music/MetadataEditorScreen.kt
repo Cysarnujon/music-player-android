@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -91,7 +92,8 @@ fun MetadataEditorScreen(
     onInitialUriConsumed: () -> Unit = {},
     libraryTracks: List<MusicTrack> = emptyList(),
     initialTrack: MusicTrack? = null,
-    onLibraryModified: () -> Unit = {}
+    onLibraryModified: () -> Unit = {},
+    drawerOpen: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -153,6 +155,14 @@ fun MetadataEditorScreen(
 
     fun isDirty(): Boolean =
         loadedSnapshot != null && (loadedSnapshot != snapshotOf(currentFieldValues()) || coverChanged)
+
+    BackHandler(enabled = !drawerOpen && isDirty()) {
+        if (!busy) {
+            pendingTrackToLoad = null
+            pendingUriToLoad = null
+            showDiscardDialog = true
+        }
+    }
 
     fun markLoadedSnapshot(values: List<String> = currentFieldValues()) {
         loadedSnapshot = snapshotOf(values)

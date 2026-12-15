@@ -1465,7 +1465,8 @@ private fun NexusMusicApp() {
                     onPlay = { track, sourceTracks -> playTrack(track, sourceTracks) },
                     loadingProgress = if (libraryLoading) libraryProgress else null,
                     permissionGranted = permissionGranted,
-                    onRequestPermission = ::requestAudioPermission
+                    onRequestPermission = ::requestAudioPermission,
+                    drawerOpen = drawerState.isOpen
                 )
                 "Biblioteca" -> CollectionScreen(
                     modifier = Modifier.padding(padding),
@@ -1487,7 +1488,8 @@ private fun NexusMusicApp() {
                     isPlaying = isPlaying,
                     onLibraryItemDeleted = refreshAfterItemDeleted,
                     selectedTrackIds = librarySelectedTrackIds,
-                    onSelectedTrackIdsChange = { librarySelectedTrackIds = it }
+                    onSelectedTrackIdsChange = { librarySelectedTrackIds = it },
+                    drawerOpen = drawerState.isOpen
                 )
                 "Playlists" -> PlaylistScreen(
                     modifier = Modifier.padding(padding),
@@ -1510,7 +1512,8 @@ private fun NexusMusicApp() {
                     onInitialUriConsumed = { trackToEdit = null },
                     libraryTracks = tracks,
                     initialTrack = trackToEdit,
-                    onLibraryModified = { coroutineScope.launch { refreshLibrary(forceGenreRefresh = true) } }
+                    onLibraryModified = { coroutineScope.launch { refreshLibrary(forceGenreRefresh = true) } },
+                    drawerOpen = drawerState.isOpen
                 )
                 }
             }
@@ -2089,10 +2092,18 @@ private fun HomeScreen(
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     loadingProgress: Int? = null,
     permissionGranted: Boolean = true,
-    onRequestPermission: () -> Unit = {}
+    onRequestPermission: () -> Unit = {},
+    drawerOpen: Boolean = false
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchDropdownOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = !drawerOpen && (searchDropdownOpen || searchQuery.isNotEmpty())) {
+        if (searchDropdownOpen) {
+            searchDropdownOpen = false
+        } else {
+            searchQuery = ""
+        }
+    }
     val query = searchQuery.trim()
     // Built off the main thread: concatenating a lowercase search string for
     // every track (~12k) inside remember() janked the first composition.
@@ -2841,7 +2852,8 @@ private fun CollectionScreen(
     isPlaying: Boolean,
     onLibraryItemDeleted: (() -> Unit)? = null,
     selectedTrackIds: Set<Long>,
-    onSelectedTrackIdsChange: (Set<Long>) -> Unit
+    onSelectedTrackIdsChange: (Set<Long>) -> Unit,
+    drawerOpen: Boolean = false
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var debouncedSearchQuery by remember { mutableStateOf("") }
@@ -2941,9 +2953,12 @@ private fun CollectionScreen(
         libraryListState.scrollToItem(0)
     }
 
-    BackHandler(enabled = selectedGroup != null || selectedTrackIds.isNotEmpty()) {
-        if (selectedTrackIds.isNotEmpty()) onSelectedTrackIdsChange(emptySet())
-        else selectedGroup = null
+    BackHandler(enabled = !drawerOpen && (selectedTrackIds.isNotEmpty() || selectedGroup != null || searchQuery.isNotEmpty())) {
+        when {
+            selectedTrackIds.isNotEmpty() -> onSelectedTrackIdsChange(emptySet())
+            selectedGroup != null -> selectedGroup = null
+            else -> searchQuery = ""
+        }
     }
 
     // Built off the main thread for the same reason as in HomeScreen.
