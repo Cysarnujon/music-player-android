@@ -2860,8 +2860,20 @@ private fun CollectionScreen(
         ) { musicDao.searchPagingSource(debouncedSearchQuery) }.flow
     }
     val pagedMusic = musicPagingFlow.collectAsLazyPagingItems()
+    val context = LocalContext.current
     var category by rememberSaveable { mutableStateOf("Músicas") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var tracksDisplayMode by remember {
+        mutableStateOf(
+            if (context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString("display_mode_tracks", null) == "compacta") {
+                "compacta"
+            } else {
+                "lista"
+            }
+        )
+    }
+    val compactTracks = tracksDisplayMode == "compacta"
+    var showDisplayModeMenu by remember { mutableStateOf(false) }
     var showBulkPlaylistDialog by remember { mutableStateOf(false) }
     val selectedTracksForBatch = remember(tracks, selectedTrackIds) {
         tracks.filter { it.id in selectedTrackIds }
@@ -3019,6 +3031,37 @@ private fun CollectionScreen(
                     },
                     color = Muted, fontSize = 12.sp
                 )
+            }
+            if (selectedTrackIds.isEmpty() && searchQuery.isEmpty() && (category == "Músicas" || selectedGroup != null)) {
+                Box {
+                    IconButton(onClick = { showDisplayModeMenu = true }) {
+                        Icon(
+                            if (compactTracks) Icons.Rounded.ViewModule else Icons.Rounded.List,
+                            "Modo de exibição",
+                            tint = Color.White
+                        )
+                    }
+                    DropdownMenu(expanded = showDisplayModeMenu, onDismissRequest = { showDisplayModeMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Lista") },
+                            onClick = {
+                                tracksDisplayMode = "lista"
+                                context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("display_mode_tracks", "lista").apply()
+                                showDisplayModeMenu = false
+                            },
+                            trailingIcon = { if (!compactTracks) Icon(Icons.Rounded.Check, null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Compacta") },
+                            onClick = {
+                                tracksDisplayMode = "compacta"
+                                context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("display_mode_tracks", "compacta").apply()
+                                showDisplayModeMenu = false
+                            },
+                            trailingIcon = { if (compactTracks) Icon(Icons.Rounded.Check, null) }
+                        )
+                    }
+                }
             }
             OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
         }
@@ -3319,7 +3362,8 @@ private fun CollectionScreen(
                                     track.id == currentTrackId, isPlaying,
                                         selectionMode = selectedTrackIds.isNotEmpty(),
                                         isSelected = track.id in selectedTrackIds,
-                                        onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted
+                                        onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted,
+                                        compact = compactTracks
                                 )
                             }
                         }
@@ -3363,7 +3407,8 @@ private fun CollectionScreen(
                                     track.id == currentTrackId, isPlaying,
                                     selectionMode = selectedTrackIds.isNotEmpty(),
                                     isSelected = track.id in selectedTrackIds,
-                                    onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted
+                                    onToggleSelection = ::toggleTrackSelection, onLibraryItemDeleted = onLibraryItemDeleted,
+                                    compact = compactTracks
                                 )
                                 }
                             }
@@ -3440,7 +3485,8 @@ private fun CollectionTrackRow(
     onRemoveFromQueue: (() -> Unit)? = null,
     onMoveUpInQueue: (() -> Unit)? = null,
     onMoveDownInQueue: (() -> Unit)? = null,
-    onLibraryItemDeleted: (() -> Unit)? = null
+    onLibraryItemDeleted: (() -> Unit)? = null,
+    compact: Boolean = false
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -3471,14 +3517,22 @@ private fun CollectionTrackRow(
             .combinedClickable(
                 onClick = { if (selectionMode) onToggleSelection(track) else onPlay(track) },
                 onLongClick = { onToggleSelection(track) }
-            ).padding(12.dp),
+            ).padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TrackArtwork(track, Modifier.size(42.dp), if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, maxDimension = 128)
+        TrackArtwork(
+            track, Modifier.size(if (compact) 32.dp else 42.dp),
+            if (isCurrentTrack) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+            maxDimension = if (compact) 96 else 128
+        )
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (compact) {
+                Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                Text(track.title, color = if (isCurrentTrack) Accent else Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             if (isCurrentTrack) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            Text("${track.artist} • ${track.album}", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${track.artist} • ${track.album}", color = Muted, fontSize = if (compact) 10.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (selectionMode) {
             Checkbox(
