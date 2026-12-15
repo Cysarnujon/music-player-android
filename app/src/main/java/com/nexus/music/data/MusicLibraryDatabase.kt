@@ -154,20 +154,20 @@ interface MusicTrackDao {
     @Query("SELECT CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END AS name, COUNT(*) AS trackCount FROM music_tracks WHERE (CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END) LIKE '%' || :query || '%' GROUP BY name ORDER BY name COLLATE NOCASE ASC")
     suspend fun searchYearGroups(query: String): List<MusicGroupCount>
 
-    @Query("SELECT CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
-    fun albumGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+    @Query("SELECT CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY CASE WHEN :sort = 0 THEN name END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN name END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN trackCount END DESC, CASE WHEN :sort = 3 THEN trackCount END ASC, CASE WHEN :sort IN (2, 3) THEN name END COLLATE NOCASE ASC")
+    fun albumGroupsPagingSource(sort: Int): PagingSource<Int, MusicGroupCount>
 
-    @Query("SELECT artistName AS name, COUNT(*) AS trackCount FROM track_artists GROUP BY artistName ORDER BY name COLLATE NOCASE ASC")
-    fun artistGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+    @Query("SELECT artistName AS name, COUNT(*) AS trackCount FROM track_artists GROUP BY artistName ORDER BY CASE WHEN :sort = 0 THEN name END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN name END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN trackCount END DESC, CASE WHEN :sort = 3 THEN trackCount END ASC, CASE WHEN :sort IN (2, 3) THEN name END COLLATE NOCASE ASC")
+    fun artistGroupsPagingSource(sort: Int): PagingSource<Int, MusicGroupCount>
 
-    @Query("SELECT CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
-    fun genreGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+    @Query("SELECT CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY CASE WHEN :sort = 0 THEN name END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN name END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN trackCount END DESC, CASE WHEN :sort = 3 THEN trackCount END ASC, CASE WHEN :sort IN (2, 3) THEN name END COLLATE NOCASE ASC")
+    fun genreGroupsPagingSource(sort: Int): PagingSource<Int, MusicGroupCount>
 
-    @Query("SELECT CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY MAX(year) DESC")
-    fun yearGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+    @Query("SELECT CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY CASE WHEN :sort = 0 THEN MAX(year) END DESC, CASE WHEN :sort = 1 THEN MAX(year) END ASC, CASE WHEN :sort = 2 THEN name END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN name END COLLATE NOCASE DESC, CASE WHEN :sort = 4 THEN trackCount END DESC, CASE WHEN :sort = 5 THEN trackCount END ASC, CASE WHEN :sort IN (0, 1, 4, 5) THEN name END COLLATE NOCASE ASC")
+    fun yearGroupsPagingSource(sort: Int): PagingSource<Int, MusicGroupCount>
 
-    @Query("SELECT CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
-    fun folderGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
+    @Query("SELECT CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY CASE WHEN :sort = 0 THEN name END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN name END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN trackCount END DESC, CASE WHEN :sort = 3 THEN trackCount END ASC, CASE WHEN :sort IN (2, 3) THEN name END COLLATE NOCASE ASC")
+    fun folderGroupsPagingSource(sort: Int): PagingSource<Int, MusicGroupCount>
 
     @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) = :group ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
     fun albumTracksPagingSource(group: String, sort: Int): PagingSource<Int, MusicTrackEntity>
