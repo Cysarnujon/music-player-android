@@ -45,6 +45,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -79,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
@@ -3086,6 +3089,35 @@ private fun CollectionScreen(
         }.flow
     }
     val pagedGroups = pagedGroupsFlow.collectAsLazyPagingItems()
+    fun groupDisplayModeKey(cat: String): String = when (cat) {
+        "Álbuns" -> "display_mode_albums"
+        "Artistas" -> "display_mode_artists"
+        "Gêneros" -> "display_mode_genres"
+        "Ano" -> "display_mode_years"
+        else -> "display_mode_folders"
+    }
+    fun defaultGroupDisplayMode(cat: String): String = when (cat) {
+        "Álbuns" -> "grade"
+        "Artistas" -> "bolinhas"
+        else -> "lista"
+    }
+    fun validGroupDisplayModes(cat: String): List<String> =
+        if (cat == "Artistas") listOf("lista", "grade", "compacta", "bolinhas")
+        else listOf("lista", "grade", "compacta")
+    var groupDisplayModes by remember {
+        mutableStateOf(
+            groupCategories.associateWith { cat ->
+                context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString(groupDisplayModeKey(cat), null)
+                    ?.takeIf { it in validGroupDisplayModes(cat) } ?: defaultGroupDisplayMode(cat)
+            }
+        )
+    }
+    fun setGroupDisplayMode(cat: String, mode: String) {
+        groupDisplayModes = groupDisplayModes + (cat to mode)
+        context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString(groupDisplayModeKey(cat), mode).apply()
+    }
+    val groupDisplayMode = groupDisplayModes[category] ?: defaultGroupDisplayMode(category)
+    var showGroupDisplayModeMenu by remember { mutableStateOf(false) }
     val pagedGroupTracksFlow = remember(category, selectedGroup, musicDao, trackSort) {
         Pager(
             config = PagingConfig(pageSize = 50, initialLoadSize = 50, prefetchDistance = 15, enablePlaceholders = false)
@@ -3201,6 +3233,33 @@ private fun CollectionScreen(
             }
         }
     }
+    fun categoryGroupIcon() = when (category) {
+        "Álbuns" -> Icons.Rounded.Album
+        "Artistas" -> Icons.Rounded.Person
+        "Gêneros" -> Icons.Rounded.Category
+        "Ano" -> Icons.Rounded.CalendarMonth
+        "Pastas" -> Icons.Rounded.FolderOpen
+        else -> Icons.Rounded.LibraryMusic
+    }
+    // One representative per group name, built once from the already-loaded
+    // library using exactly the grouping rules tracksOfGroup uses above
+    // (artists via allArtistsOf, matching the track_artists detail query).
+    val groupRepresentatives = remember(tracks, category) {
+        when (category) {
+            "Álbuns" -> tracks.groupBy { it.album.ifBlank { "Álbum desconhecido" } }.mapValues { it.value.first() }
+            "Artistas" -> {
+                val byArtist = linkedMapOf<String, MusicTrack>()
+                for (track in tracks) {
+                    for (artistName in ArtistNames.allArtistsOf(track)) byArtist.putIfAbsent(artistName, track)
+                }
+                byArtist
+            }
+            "Gêneros" -> tracks.groupBy { it.genre.ifBlank { "Gênero não informado" } }.mapValues { it.value.first() }
+            "Ano" -> tracks.groupBy { if (it.year > 0) it.year.toString() else "Ano não informado" }.mapValues { it.value.first() }
+            "Pastas" -> tracks.groupBy { it.folder.ifBlank { "Pasta desconhecida" } }.mapValues { it.value.first() }
+            else -> emptyMap()
+        }
+    }
     val itemCount = when {
         category in groupCategories && selectedGroup == null -> pagedGroups.itemCount
         category in groupCategories -> pagedGroupTracks.itemCount
@@ -3314,6 +3373,43 @@ private fun CollectionScreen(
                         contentDescription = "Ordenar grupos",
                         onSelected = ::setGroupSort
                     )
+                }
+            }
+            if (selectedTrackIds.isEmpty() && searchQuery.isEmpty() && selectedGroup == null && category in groupCategories) {
+                Box {
+                    IconButton(onClick = { showGroupDisplayModeMenu = true }) {
+                        Icon(
+                            when (groupDisplayMode) {
+                                "grade" -> Icons.Rounded.GridView
+                                "compacta" -> Icons.Rounded.ViewModule
+                                "bolinhas" -> Icons.Rounded.Circle
+                                else -> Icons.Rounded.List
+                            },
+                            "Modo de exibição",
+                            tint = Color.White
+                        )
+                    }
+                    DropdownMenu(expanded = showGroupDisplayModeMenu, onDismissRequest = { showGroupDisplayModeMenu = false }) {
+                        validGroupDisplayModes(category).forEach { mode ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when (mode) {
+                                            "grade" -> "Grade"
+                                            "compacta" -> "Compacta"
+                                            "bolinhas" -> "Bolinhas"
+                                            else -> "Lista"
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    setGroupDisplayMode(category, mode)
+                                    showGroupDisplayModeMenu = false
+                                },
+                                trailingIcon = { if (groupDisplayMode == mode) Icon(Icons.Rounded.Check, null) }
+                            )
+                        }
+                    }
                 }
             }
             OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
@@ -3436,6 +3532,102 @@ private fun CollectionScreen(
                 else "Nenhum item encontrado nesta categoria.",
                 color = Muted, fontSize = 13.sp
             )
+            !isUnifiedSearch && category in groupCategories && selectedGroup == null && groupDisplayMode == "grade" -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(140.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp)
+                ) {
+                    items(
+                        count = pagedGroups.itemCount,
+                        key = pagedGroups.itemKey { "group_${category}_${it.name}" },
+                        contentType = { "library_group" }
+                    ) { index ->
+                        pagedGroups[index]?.let { group ->
+                            val name = group.name
+                            val count = group.trackCount
+                            Column(Modifier.fillMaxWidth().clickable { selectedGroup = name }) {
+                                if (category == "Álbuns") {
+                                    val representative = groupRepresentatives[name]
+                                    if (representative != null) {
+                                        TrackArtwork(representative, Modifier.fillMaxWidth().aspectRatio(1f), Icons.Rounded.Album, maxDimension = 256)
+                                    } else {
+                                        Box(
+                                            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(AccentTint).border(1.dp, Hairline, RoundedCornerShape(14.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Album, null, tint = Accent, modifier = Modifier.size(36.dp))
+                                        }
+                                    }
+                                } else {
+                                    Box(
+                                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(AccentTint).border(1.dp, Hairline, RoundedCornerShape(14.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(categoryGroupIcon(), null, tint = Accent, modifier = Modifier.size(36.dp))
+                                    }
+                                }
+                                Text(name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+                                Text(if (count == 1) "1 música" else "$count músicas", color = Muted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    if (pagedGroups.loadState.append is LoadState.Loading) {
+                        item(key = "group_append_loading") {
+                            Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            !isUnifiedSearch && category in groupCategories && selectedGroup == null && groupDisplayMode == "bolinhas" -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(84.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp)
+                ) {
+                    items(
+                        count = pagedGroups.itemCount,
+                        key = pagedGroups.itemKey { "group_${category}_${it.name}" },
+                        contentType = { "library_group" }
+                    ) { index ->
+                        pagedGroups[index]?.let { group ->
+                            val name = group.name
+                            val count = group.trackCount
+                            val representative = groupRepresentatives[name]
+                            Column(
+                                Modifier.fillMaxWidth().clickable { selectedGroup = name },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    Modifier.size(84.dp).clip(CircleShape)
+                                        .background(if (representative != null) SurfaceDark else AccentTint)
+                                        .border(1.dp, Hairline, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (representative != null) {
+                                        TrackArtwork(representative, Modifier.fillMaxSize(), Icons.Rounded.Person, maxDimension = 128)
+                                    } else {
+                                        Icon(Icons.Rounded.Person, null, tint = Accent, modifier = Modifier.size(36.dp))
+                                    }
+                                }
+                                Text(name, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+                                Text(if (count == 1) "1 música" else "$count músicas", color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                    if (pagedGroups.loadState.append is LoadState.Loading) {
+                        item(key = "group_append_loading") {
+                            Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+                }
+            }
             else -> {
                 LazyColumn(
                     state = libraryListState,
@@ -3555,29 +3747,42 @@ private fun CollectionScreen(
                             pagedGroups[index]?.let { group ->
                             val name = group.name
                             val count = group.trackCount
+                            val compactGroup = groupDisplayMode == "compacta"
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(Color.Transparent)
                                     .border(1.dp, Hairline, RoundedCornerShape(14.dp))
                                     .clickable { selectedGroup = name }
-                                    .padding(14.dp),
+                                    .padding(horizontal = 14.dp, vertical = if (compactGroup) 8.dp else 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(AccentTint),
+                                    Modifier.size(if (compactGroup) 32.dp else 44.dp)
+                                        .clip(RoundedCornerShape(if (compactGroup) 9.dp else 11.dp))
+                                        .background(AccentTint)
+                                        .then(if (compactGroup) Modifier.border(1.dp, Hairline, RoundedCornerShape(9.dp)) else Modifier),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.LibraryMusic, null, tint = Accent)
-                                }
-                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                    Text(name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        if (count == 1) "1 música" else "$count músicas",
-                                        color = Muted, fontSize = 11.sp
+                                    Icon(
+                                        if (compactGroup) categoryGroupIcon() else Icons.Rounded.LibraryMusic,
+                                        null,
+                                        tint = Accent,
+                                        modifier = Modifier.size(if (compactGroup) 18.dp else 24.dp)
                                     )
                                 }
-                                Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    if (compactGroup) {
+                                        Text(name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    } else {
+                                        Text(name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text(
+                                        if (count == 1) "1 música" else "$count músicas",
+                                        color = Muted, fontSize = if (compactGroup) 10.sp else 11.sp
+                                    )
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(if (compactGroup) 20.dp else 24.dp))
                             }
                             }
                         }
