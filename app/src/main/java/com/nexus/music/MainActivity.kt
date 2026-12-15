@@ -46,7 +46,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -1631,6 +1634,82 @@ private fun <T> SortIconButtonMenu(
     }
 }
 
+@Composable
+private fun DisplayModeIconButtonMenu(
+    options: List<Pair<String, String>>,
+    current: String,
+    onSelected: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(
+                when (current) {
+                    "grade" -> Icons.Rounded.GridView
+                    "compacta" -> Icons.Rounded.ViewModule
+                    else -> Icons.Rounded.List
+                },
+                "Modo de exibição",
+                tint = Color.White
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (mode, label) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        onSelected(mode)
+                        expanded = false
+                    },
+                    trailingIcon = { if (current == mode) Icon(Icons.Rounded.Check, null) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistGridTile(
+    name: String,
+    count: Int,
+    representative: MusicTrack?,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector?,
+    monogram: String?,
+    onClick: () -> Unit,
+    overflowActions: List<Pair<String, () -> Unit>>? = null
+) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))) {
+            if (representative != null) {
+                TrackArtwork(representative, Modifier.fillMaxSize(), Icons.Rounded.QueueMusic, maxDimension = 256)
+            } else {
+                Box(
+                    Modifier.fillMaxSize().background(AccentTint).border(1.dp, Hairline, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        fallbackIcon != null -> Icon(fallbackIcon, null, tint = Accent, modifier = Modifier.size(40.dp))
+                        monogram != null -> Box(Modifier.clearAndSetSemantics { }) {
+                            Text(monogram, color = Accent, fontSize = 36.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        else -> Icon(Icons.Rounded.QueueMusic, null, tint = Accent, modifier = Modifier.size(40.dp))
+                    }
+                }
+            }
+            if (overflowActions != null) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(8.dp).size(40.dp).clip(CircleShape).background(Background),
+                    contentAlignment = Alignment.Center
+                ) {
+                    OverflowActionsMenu(actions = overflowActions)
+                }
+            }
+        }
+        Text(name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        Text(if (count == 1) "1 música" else "$count músicas", color = Muted, fontSize = 11.sp)
+    }
+}
+
 private fun sortTracksForPlaylistDetail(list: List<MusicTrack>, sort: PlaylistDetailSort): List<MusicTrack> {
     val byTitle = compareBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.title }
     return when (sort) {
@@ -1684,6 +1763,26 @@ private fun PlaylistScreen(
         playlistDetailSort = sort
         context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("sort_playlist_tracks", sort.storedValue).apply()
     }
+    var playlistsDisplayMode by remember {
+        mutableStateOf(
+            context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString("display_mode_playlists", null)
+                ?.takeIf { it == "lista" || it == "grade" } ?: "lista"
+        )
+    }
+    fun setPlaylistsDisplayMode(mode: String) {
+        playlistsDisplayMode = mode
+        context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("display_mode_playlists", mode).apply()
+    }
+    var playlistTracksDisplayMode by remember {
+        mutableStateOf(
+            context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString("display_mode_playlist_tracks", null)
+                ?.takeIf { it == "lista" || it == "compacta" } ?: "lista"
+        )
+    }
+    fun setPlaylistTracksDisplayMode(mode: String) {
+        playlistTracksDisplayMode = mode
+        context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("display_mode_playlist_tracks", mode).apply()
+    }
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var renamingPlaylist by remember { mutableStateOf<String?>(null) }
@@ -1735,8 +1834,9 @@ private fun PlaylistScreen(
     var visiblePlaylistTracks by remember(openedPlaylist) { mutableIntStateOf(100) }
     val playlistListState = rememberLazyListState()
     val playlistRootListState = rememberLazyListState()
+    val playlistGridState = rememberLazyGridState()
     LaunchedEffect(playlistSort) {
-        playlistRootListState.scrollToItem(0)
+        if (playlistsDisplayMode == "grade") playlistGridState.scrollToItem(0) else playlistRootListState.scrollToItem(0)
     }
     LaunchedEffect(openedPlaylist, playlistDetailSort) {
         visiblePlaylistTracks = 100
@@ -1773,6 +1873,11 @@ private fun PlaylistScreen(
                     contentDescription = "Ordenar faixas da playlist",
                     onSelected = ::setPlaylistDetailSort
                 )
+                DisplayModeIconButtonMenu(
+                    options = listOf("lista" to "Lista", "compacta" to "Compacta"),
+                    current = playlistTracksDisplayMode,
+                    onSelected = ::setPlaylistTracksDisplayMode
+                )
             }
             if (openedPlaylist == null) {
                 SortIconButtonMenu(
@@ -1787,6 +1892,11 @@ private fun PlaylistScreen(
                     contentDescription = "Ordenar playlists",
                     onSelected = ::setPlaylistSort
                 )
+                DisplayModeIconButtonMenu(
+                    options = listOf("lista" to "Lista", "grade" to "Grade"),
+                    current = playlistsDisplayMode,
+                    onSelected = ::setPlaylistsDisplayMode
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OverflowActionsMenu(actions = listOf(
                         "Criar playlist" to { showCreate = true },
@@ -1799,7 +1909,47 @@ private fun PlaylistScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
-        if (openedPlaylist == null) {
+        if (openedPlaylist == null && playlistsDisplayMode == "grade") {
+            LazyVerticalGrid(
+                state = playlistGridState,
+                columns = GridCells.Adaptive(140.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "grade_favorites") {
+                    PlaylistGridTile("♥ Favoritas", favoriteIds.size, null, Icons.Rounded.Favorite, null, onClick = { onOpenPlaylist("♥ Favoritas") })
+                }
+                item(key = "grade_smart_most") {
+                    PlaylistGridTile("Mais tocadas", smartMostPlayed.size, null, Icons.Rounded.AutoAwesome, null, onClick = { onOpenPlaylist("smart:most") })
+                }
+                item(key = "grade_smart_recent") {
+                    PlaylistGridTile("Tocadas recentemente", smartRecent.size, null, Icons.Rounded.AutoAwesome, null, onClick = { onOpenPlaylist("smart:recent") })
+                }
+                item(key = "grade_smart_latest") {
+                    PlaylistGridTile("Últimas adições", smartLatest.size, null, Icons.Rounded.AutoAwesome, null, onClick = { onOpenPlaylist("smart:latest") })
+                }
+                items(sortedPlaylistNames, key = { it }) { name ->
+                    val ids = playlists[name].orEmpty()
+                    val representative = ids.firstNotNullOfOrNull { tracksById[it] }
+                    val monogramCodePoint = name.codePoints().filter { Character.isLetterOrDigit(it) }.findFirst()
+                    val monogram = if (monogramCodePoint.isPresent) String(Character.toChars(monogramCodePoint.asInt)) else null
+                    PlaylistGridTile(
+                        name, ids.size, representative, null, monogram,
+                        onClick = { onOpenPlaylist(name) },
+                        overflowActions = listOf(
+                            "Abrir playlist" to { onOpenPlaylist(name) },
+                            "Renomear" to { renameValue = name; renamingPlaylist = name },
+                            "Excluir playlist" to { deleteCandidate = name }
+                        )
+                    )
+                }
+                if (playlists.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "grade_empty") {
+                        Text("Toque em + para criar sua primeira playlist.", color = Muted, fontSize = 13.sp)
+                    }
+                }
+            }
+        } else if (openedPlaylist == null) {
             LazyColumn(state = playlistRootListState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item { PlaylistRow("♥ Favoritas", favoriteIds.size, true, onClick = { onOpenPlaylist("♥ Favoritas") }) }
                 item { Text("INTELIGENTES", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp) }
@@ -1828,12 +1978,21 @@ private fun PlaylistScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(displayPlaylistTracks.take(visiblePlaylistTracks), key = { index, track -> "playlist_${index}_${track.id}" }) { _, track ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) AccentTint else Color.Transparent).border(1.dp, if (track.id == currentTrackId) AccentBorder else Hairline, RoundedCornerShape(14.dp)).clickable { onPlay(track, displayPlaylistTracks) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val compactPlaylistTrack = playlistTracksDisplayMode == "compacta"
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (track.id == currentTrackId) AccentTint else Color.Transparent).border(1.dp, if (track.id == currentTrackId) AccentBorder else Hairline, RoundedCornerShape(14.dp)).clickable { onPlay(track, displayPlaylistTracks) }.padding(if (compactPlaylistTrack) 8.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (track.id == currentTrackId) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote, null, tint = Accent)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (compactPlaylistTrack) {
+                                Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            } else {
+                                Text(track.title, color = if (track.id == currentTrackId) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                             if (track.id == currentTrackId) Text(if (isPlaying) "TOCANDO AGORA" else "PAUSADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            Text(track.artist, color = Muted, fontSize = 11.sp)
+                            if (compactPlaylistTrack) {
+                                Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            } else {
+                                Text(track.artist, color = Muted, fontSize = 11.sp)
+                            }
                         }
                         OverflowActionsMenu(
                             actions = buildList {
