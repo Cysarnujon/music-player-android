@@ -193,6 +193,9 @@ interface MusicTrackDao {
     @Query("SELECT COUNT(*) FROM track_artists")
     suspend fun countTrackArtists(): Int
 
+    @Query("SELECT artistName AS name, COUNT(*) AS trackCount FROM track_artists GROUP BY artistName")
+    suspend fun artistNameCounts(): List<MusicGroupCount>
+
     @Query("DELETE FROM music_tracks")
     suspend fun deleteAll()
 
@@ -236,8 +239,11 @@ interface MusicTrackDao {
         deleteAll()
         deleteAllTrackArtists()
         tracks.chunked(500).forEach { insertAll(it) }
-        tracks.flatMap { entity ->
-            ArtistNames.allArtistsOf(entity.toMusicTrack()).map { TrackArtistEntity(entity.id, it) }
+        val resolvedCredits = ArtistNames.canonicalArtistCredits(
+            tracks.map { ArtistNames.allArtistsOf(it.toMusicTrack()) }
+        )
+        tracks.zip(resolvedCredits).flatMap { (entity, credits) ->
+            credits.map { TrackArtistEntity(entity.id, it) }
         }.chunked(500).forEach { insertTrackArtists(it) }
     }
 }

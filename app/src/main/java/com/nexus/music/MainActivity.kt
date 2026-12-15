@@ -197,7 +197,9 @@ private fun NexusMusicApp() {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val musicDao = remember(context) { MusicLibraryDatabase.getInstance(context).musicTrackDao() }
-    val musicRepository = remember(musicDao) { LocalMusicRepository(musicDao) }
+    val musicRepository = remember(musicDao) {
+        LocalMusicRepository(musicDao, context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE))
+    }
     val controllerFuture = remember {
         MediaController.Builder(
             context,
@@ -403,7 +405,7 @@ private fun NexusMusicApp() {
             // except right after the artist-index migration, when the index still
             // needs its one-time backfill from this scan.
             val needsArtistIndex = withContext(Dispatchers.IO) {
-                runCatching { musicRepository.artistIndexIsEmpty() }.getOrDefault(false)
+                runCatching { musicRepository.artistIndexNeedsRebuild() }.getOrDefault(false)
             }
             if (refreshedTracks != cachedTracks || needsArtistIndex) {
                 withContext(Dispatchers.IO) {

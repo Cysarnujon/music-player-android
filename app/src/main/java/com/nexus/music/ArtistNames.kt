@@ -11,11 +11,14 @@ package com.nexus.music
  * name while the original metadata string stays untouched for display.
  *
  * Only participation markers (feat./ft./featuring/part.) split. "&", ","
- * and "and" deliberately do NOT split: they are how established acts are
- * named — duos like "Henrique & Juliano" or "Chitãozinho & Xororó" and
- * bands like "Earth, Wind & Fire" are single artists, not two people to
+ * and "and" deliberately do NOT split in [splitArtistField]: that exclusion
+ * is scoped to the primary identity (and consecrated band names) — duos
+ * like "Henrique & Juliano" or "Chitãozinho & Xororó" and bands like
+ * "Earth, Wind & Fire" are single artists there, not two people to
  * separate. A joint "A & B" collaboration credit therefore stays one
  * combined artist entry, which is the lesser error for real libraries.
+ * Library credits are different: [libraryCredits] splits comma/slash
+ * lists via [splitCommaCredits], except named single-act exceptions.
  */
 object ArtistNames {
 
@@ -48,16 +51,26 @@ object ArtistNames {
         return names.ifEmpty { listOf(UNKNOWN) }
     }
 
+    // Consecrated single acts whose NAME contains a credit separator:
+    // never split them (compared via the app-wide normalizeName on the
+    // whole raw field). Deliberately a tiny explicit list — no
+    // segment-size heuristic.
+    private val LIBRARY_SINGLE_ACT_EXCEPTIONS: Set<String> =
+        listOf("Earth, Wind & Fire", "AC/DC")
+            .map { MetadataLookupService.normalizeName(it) }
+            .toSet()
+
     /**
-     * Comma-separated credits for the editor only: split by comma, trim,
-     * drop empty segments, run each segment through the feat. split, then
-     * de-duplicate keeping first position. No UNKNOWN fallback — empty
-     * input yields an empty list. Deliberately NOT used by [allArtistsOf]
-     * or the library artist index in this slice.
+     * Separator-list credits (comma and slash): split on "," and "/" with
+     * or without surrounding spaces, trim, drop empty/`<unknown>` segments,
+     * run each segment through the feat. split, then de-duplicate keeping
+     * first position. No UNKNOWN fallback — empty input yields an empty
+     * list. Used by the editor chips and (outside the exceptions above)
+     * by the library index via [libraryCredits].
      */
     fun splitCommaCredits(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
-        return raw.split(',')
+        return raw.split(Regex("[,/]"))
             .flatMap { segment ->
                 val cleaned = segment.trim()
                 if (cleaned.isEmpty() || cleaned.equals("<unknown>", ignoreCase = true)) {
@@ -95,18 +108,174 @@ object ArtistNames {
         return (fromBrackets + fromSuffix).distinct()
     }
 
-    /** All credited artists of a track: field credits + title features. */
-    fun allArtistsOf(artist: String, title: String): List<String> {
-        val names = (splitArtistField(artist) + featuredFromTitle(title)).distinct()
+    /**
+     * Library credits: comma/slash-separated field credits (see
+     * [splitCommaCredits]) plus title features, de-duplicated in order,
+     * UNKNOWN only when nothing remains — except consecrated single acts
+     * in [LIBRARY_SINGLE_ACT_EXCEPTIONS], which keep today's
+     * [splitArtistField] behaviour. This feeds the track_artists index.
+     */
+    fun libraryCredits(artist: String, title: String): List<String> {
+        val fieldCredits = if (MetadataLookupService.normalizeName(artist) in LIBRARY_SINGLE_ACT_EXCEPTIONS) {
+            splitArtistField(artist)
+        } else {
+            splitCommaCredits(artist)
+        }
+        val names = (fieldCredits + featuredFromTitle(title)).distinct()
         return names.ifEmpty { listOf(UNKNOWN) }
     }
+
+    /** All credited artists of a track: library credits + title features. */
+    fun allArtistsOf(artist: String, title: String): List<String> = libraryCredits(artist, title)
 
     fun allArtistsOf(track: MusicTrack): List<String> =
         allArtistsOf(track.artist, track.title)
 
-    /** The first credited artist — the identity used for album grouping. */
-    fun primaryArtistOf(artist: String, title: String): String =
-        allArtistsOf(artist, title).first()
+    /**
+     * The first credited artist under the CURRENT (pre-library-split)
+     * rules — deliberately unchanged by the comma/slash library split:
+     * still derived from [splitArtistField] + title features, so genre
+     * targets and album grouping keep their existing identity.
+     */
+    fun primaryArtistOf(artist: String, title: String): String {
+        val names = (splitArtistField(artist) + featuredFromTitle(title)).distinct()
+        return names.ifEmpty { listOf(UNKNOWN) }.first()
+    }
 
-    fun primaryArtistOf(track: MusicTrack): String = allArtistsOf(track).first()
+    fun primaryArtistOf(track: MusicTrack): String = primaryArtistOf(track.artist, track.title)
+
+    /**
+     * Resolves every credit to its canonical spelling: credits are grouped
+     * by [MetadataLookupService.normalizeName], the canonical form is the
+     * most frequent raw form (one vote per track per form), ties go to the
+     * earliest first occurrence. [existingCounts] (forms already persisted
+     * with their index counts) seeds the vote first, so a persisted form
+     * wins ties against a newly arriving spelling. Returns per-track
+     * resolved credits, de-duplicated in order. Pure; writes nothing.
+     */
+    fun canonicalArtistCredits(
+        creditsPerTrack: List<List<String>>,
+        existingCounts: Map<String, Int> = emptyMap()
+    ): List<List<String>> {
+        val votesByKey = linkedMapOf<String, LinkedHashMap<String, Int>>()
+        fun vote(form: String, count: Int) {
+            if (form.isBlank() || count <= 0) return
+            val key = MetadataLookupService.normalizeName(form)
+            if (key.isEmpty()) return
+            val forms = votesByKey.getOrPut(key) { linkedMapOf() }
+            forms[form] = (forms[form] ?: 0) + count
+        }
+        existingCounts.forEach { (form, count) -> vote(form, count) }
+        for (credits in creditsPerTrack) {
+            for (form in credits.distinct()) vote(form, 1)
+        }
+        val canonicalByKey = votesByKey.mapValues { (_, forms) ->
+            forms.entries.maxByOrNull { it.value }!!.key
+        }
+        return creditsPerTrack.map { credits ->
+            credits.mapNotNull { form ->
+                if (form.isBlank()) null else canonicalByKey[MetadataLookupService.normalizeName(form)]
+            }.distinct()
+        }
+    }
+
+    /** Primitive per-track input for [analyzeArtistCredits] (no Android types). */
+    data class ArtistCreditInput(val rawArtist: String, val credits: List<String>)
+
+    /** One raw spelling form and in how many tracks it appears. */
+    data class ArtistFormCount(val form: String, val tracks: Int)
+
+    /** All spelling forms sharing one normalized key; [candidate] is the most frequent. */
+    data class ArtistSpellingGroup(
+        val key: String,
+        val forms: List<ArtistFormCount>,
+        val candidate: String,
+        val totalTracks: Int
+    )
+
+    data class ArtistAnalysisResult(
+        val analyzedTracks: Int,
+        val groups: List<ArtistSpellingGroup>,
+        val unknownTracks: Int,
+        val commaTracks: Int
+    ) {
+        /** Groups with more than one raw spelling form. */
+        val variantGroups: List<ArtistSpellingGroup> = groups.filter { it.forms.size > 1 }
+    }
+
+    /**
+     * Read-only spelling-variant analysis over primitive credit inputs: the
+     * caller builds each [ArtistCreditInput] from a track (raw artist field
+     * + [allArtistsOf]). Grouping key is the app's existing
+     * [MetadataLookupService.normalizeName] (lowercase, diacritic-free,
+     * "&" -> "e", collapsed spaces). Each distinct form counts once per
+     * track. UNKNOWN/blank tracks are counted separately and never grouped.
+     * Writes nothing.
+     */
+    fun analyzeArtistCredits(inputs: List<ArtistCreditInput>): ArtistAnalysisResult {
+        val byKey = linkedMapOf<String, LinkedHashMap<String, Int>>()
+        var unknownTracks = 0
+        var commaTracks = 0
+        for (input in inputs) {
+            if (',' in input.rawArtist) commaTracks++
+            val rawClean = input.rawArtist.trim()
+            val isUnknown = rawClean.isEmpty() ||
+                rawClean.equals("<unknown>", ignoreCase = true) ||
+                input.credits.isEmpty() ||
+                input.credits.all { it == UNKNOWN }
+            if (isUnknown) {
+                unknownTracks++
+                continue
+            }
+            for (form in input.credits.distinct()) {
+                if (form.isBlank() || form == UNKNOWN) continue
+                val key = MetadataLookupService.normalizeName(form)
+                if (key.isEmpty()) continue
+                val forms = byKey.getOrPut(key) { linkedMapOf() }
+                forms[form] = (forms[form] ?: 0) + 1
+            }
+        }
+        val groups = byKey.map { (key, formsByForm) ->
+            val orderedForms = formsByForm.entries
+                .mapIndexed { index, entry -> Triple(entry.key, entry.value, index) }
+                .sortedWith(compareByDescending<Triple<String, Int, Int>> { it.second }.thenBy { it.third })
+                .map { ArtistFormCount(it.first, it.second) }
+            ArtistSpellingGroup(
+                key = key,
+                forms = orderedForms,
+                candidate = orderedForms.first().form,
+                totalTracks = orderedForms.sumOf { it.tracks }
+            )
+        }
+        return ArtistAnalysisResult(inputs.size, groups, unknownTracks, commaTracks)
+    }
+
+    /** One report line for a variant group; unsafe forms are sanitized to one line. */
+    fun formatArtistVariantLine(group: ArtistSpellingGroup): String {
+        fun shown(form: String): String =
+            "`" + form.replace("`", "'").replace(Regex("[\\r\\n]+"), " ") + "`"
+        val formsText = group.forms.joinToString(" · ") { "${shown(it.form)} (${it.tracks}×)" }
+        val tracksText = if (group.totalTracks == 1) "1 faixa" else "${group.totalTracks} faixas"
+        return "$formsText → candidata ${shown(group.candidate)} — $tracksText"
+    }
+
+    /** Deterministic plain-text report: variant groups by total desc, then key. */
+    fun artistAnalysisReport(result: ArtistAnalysisResult): String {
+        val variants = result.variantGroups.sortedWith(
+            compareByDescending<ArtistSpellingGroup> { it.totalTracks }.thenBy { it.key }
+        )
+        val report = StringBuilder()
+        report.appendLine("Análise de artistas — Nexus Music")
+        report.appendLine("Faixas analisadas: ${result.analyzedTracks}")
+        report.appendLine("Grupos com variantes de grafia: ${variants.size}")
+        report.appendLine("Faixas desconhecidas: ${result.unknownTracks}")
+        report.appendLine("Faixas com vírgula no artista: ${result.commaTracks}")
+        report.appendLine()
+        if (variants.isEmpty()) {
+            report.appendLine("Nenhuma divergência de grafia encontrada.")
+        } else {
+            variants.forEach { report.appendLine(formatArtistVariantLine(it)) }
+        }
+        return report.toString().trimEnd()
+    }
 }

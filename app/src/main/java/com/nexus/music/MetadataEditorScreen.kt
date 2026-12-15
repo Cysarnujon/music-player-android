@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -210,6 +212,11 @@ fun MetadataEditorScreen(
             .filter { it.key.isNotEmpty() && it.key != "Gênero não informado" }
             .sortedBy { it.key.lowercase() }
             .map { it.key to it.value }
+    }
+    val artistAnalysis = remember(libraryTracks) {
+        ArtistNames.analyzeArtistCredits(
+            libraryTracks.map { track -> ArtistNames.ArtistCreditInput(track.artist, ArtistNames.allArtistsOf(track)) }
+        )
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -749,6 +756,64 @@ fun MetadataEditorScreen(
                 }
             }
             Text(status, color = Color(0xFF9298A5), fontSize = 12.sp)
+        }
+        if (libraryTracks.isNotEmpty()) {
+            val sortedVariantGroups = artistAnalysis.variantGroups.sortedWith(
+                compareByDescending<ArtistNames.ArtistSpellingGroup> { it.totalTracks }.thenBy { it.key }
+            )
+            val analysisSummary = buildList {
+                val variantCount = sortedVariantGroups.size
+                add(
+                    when {
+                        variantCount == 0 -> "Nenhum artista com grafias diferentes"
+                        variantCount == 1 -> "1 artista com grafia diferente"
+                        else -> "$variantCount artistas com grafias diferentes"
+                    }
+                )
+                if (artistAnalysis.unknownTracks > 0) {
+                    add(if (artistAnalysis.unknownTracks == 1) "1 faixa desconhecida" else "${artistAnalysis.unknownTracks} faixas desconhecidas")
+                }
+                if (artistAnalysis.commaTracks > 0) {
+                    add(if (artistAnalysis.commaTracks == 1) "1 faixa com vírgula" else "${artistAnalysis.commaTracks} faixas com vírgula")
+                }
+            }.joinToString(" · ")
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF171A22), RoundedCornerShape(18.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Análise de artistas", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Análise de artistas — Nexus Music")
+                                putExtra(Intent.EXTRA_TEXT, ArtistNames.artistAnalysisReport(artistAnalysis))
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(shareIntent, "Compartilhar análise")) }
+                                .onFailure { Toast.makeText(context, "Não foi possível compartilhar a análise.", Toast.LENGTH_SHORT).show() }
+                        },
+                        enabled = !busy
+                    ) {
+                        Icon(Icons.Rounded.Share, "Compartilhar análise", tint = Color(0xFFB6F36B))
+                    }
+                }
+                Text(analysisSummary, color = Color(0xFF9298A5), fontSize = 12.sp)
+                if (sortedVariantGroups.isEmpty()) {
+                    Text("Nenhuma divergência de grafia encontrada.", color = Color(0xFF9298A5), fontSize = 12.sp)
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 216.dp)) {
+                        items(sortedVariantGroups, key = { it.key }) { group ->
+                            Text(
+                                ArtistNames.formatArtistVariantLine(group),
+                                color = Color.White, fontSize = 12.sp,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
         }
         if (libraryTracks.isNotEmpty()) {
             Column(
