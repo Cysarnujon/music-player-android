@@ -104,6 +104,7 @@ import org.json.JSONObject
 import com.nexus.music.data.LocalMusicRepository
 import com.nexus.music.data.MusicLibraryDatabase
 import com.nexus.music.data.MusicTrackDao
+import com.nexus.music.data.TrackSort
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.LoadState
@@ -2861,7 +2862,20 @@ private fun CollectionScreen(
         kotlinx.coroutines.delay(250L)
         debouncedSearchQuery = searchQuery.trim()
     }
-    val musicPagingFlow = remember(debouncedSearchQuery, musicDao) {
+    val context = LocalContext.current
+    var trackSort by remember {
+        mutableStateOf(
+            TrackSort.fromStoredValue(
+                context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).getString("sort_tracks", null)
+            )
+        )
+    }
+    fun setTrackSort(sort: TrackSort) {
+        trackSort = sort
+        context.getSharedPreferences("nexus_music_library", android.content.Context.MODE_PRIVATE).edit().putString("sort_tracks", sort.storedValue).apply()
+        onSelectedTrackIdsChange(emptySet())
+    }
+    val musicPagingFlow = remember(debouncedSearchQuery, musicDao, trackSort) {
         Pager(
             config = PagingConfig(
                 pageSize = 50,
@@ -2869,10 +2883,9 @@ private fun CollectionScreen(
                 prefetchDistance = 15,
                 enablePlaceholders = false
             )
-        ) { musicDao.searchPagingSource(debouncedSearchQuery) }.flow
+        ) { musicDao.searchPagingSource(debouncedSearchQuery, trackSort.ordinal) }.flow
     }
     val pagedMusic = musicPagingFlow.collectAsLazyPagingItems()
-    val context = LocalContext.current
     var category by rememberSaveable { mutableStateOf("Músicas") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var tracksDisplayMode by remember {
@@ -2886,6 +2899,7 @@ private fun CollectionScreen(
     }
     val compactTracks = tracksDisplayMode == "compacta"
     var showDisplayModeMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var showBulkPlaylistDialog by remember { mutableStateOf(false) }
     val selectedTracksForBatch = remember(tracks, selectedTrackIds) {
         tracks.filter { it.id in selectedTrackIds }
@@ -2927,17 +2941,17 @@ private fun CollectionScreen(
         }.flow
     }
     val pagedGroups = pagedGroupsFlow.collectAsLazyPagingItems()
-    val pagedGroupTracksFlow = remember(category, selectedGroup, musicDao) {
+    val pagedGroupTracksFlow = remember(category, selectedGroup, musicDao, trackSort) {
         Pager(
             config = PagingConfig(pageSize = 50, initialLoadSize = 50, prefetchDistance = 15, enablePlaceholders = false)
         ) {
             when (category) {
-                "Álbuns" -> musicDao.albumTracksPagingSource(selectedGroup ?: "")
-                "Artistas" -> musicDao.artistTracksPagingSource(selectedGroup ?: "")
-                "Gêneros" -> musicDao.genreTracksPagingSource(selectedGroup ?: "")
-                "Ano" -> musicDao.yearTracksPagingSource(selectedGroup ?: "")
-                "Pastas" -> musicDao.folderTracksPagingSource(selectedGroup ?: "")
-                else -> musicDao.pagingSource()
+                "Álbuns" -> musicDao.albumTracksPagingSource(selectedGroup ?: "", trackSort.ordinal)
+                "Artistas" -> musicDao.artistTracksPagingSource(selectedGroup ?: "", trackSort.ordinal)
+                "Gêneros" -> musicDao.genreTracksPagingSource(selectedGroup ?: "", trackSort.ordinal)
+                "Ano" -> musicDao.yearTracksPagingSource(selectedGroup ?: "", trackSort.ordinal)
+                "Pastas" -> musicDao.folderTracksPagingSource(selectedGroup ?: "", trackSort.ordinal)
+                else -> musicDao.pagingSource(trackSort.ordinal)
             }
         }.flow
     }
@@ -2946,7 +2960,7 @@ private fun CollectionScreen(
     val libraryListState = rememberLazyListState()
 
     var selectionClearPrimed by remember { mutableStateOf(false) }
-    LaunchedEffect(category, searchQuery, selectedGroup) {
+    LaunchedEffect(category, searchQuery, selectedGroup, trackSort) {
         visibleTrackCount = 100
         if (selectionClearPrimed) onSelectedTrackIdsChange(emptySet())
         selectionClearPrimed = true
@@ -2969,7 +2983,24 @@ private fun CollectionScreen(
         }
     }
     var filteredTracks by remember { mutableStateOf(tracks) }
-    val displayTracks = filteredTracks
+    fun sortedTracksBySort(list: List<MusicTrack>, sort: TrackSort): List<MusicTrack> {
+        val byTitle = compareBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.title }
+        return when (sort) {
+            TrackSort.TITLE_ASC -> list.sortedWith(byTitle.thenBy { it.id })
+            TrackSort.TITLE_DESC -> list.sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.title }.thenBy { it.id })
+            TrackSort.ARTIST -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.artist }.thenBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.title }.thenBy { it.id })
+            TrackSort.ALBUM -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.album }.thenBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.title }.thenBy { it.id })
+            TrackSort.YEAR_DESC -> list.sortedWith(compareByDescending<MusicTrack> { it.year }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+            TrackSort.YEAR_ASC -> list.sortedWith(compareBy<MusicTrack> { it.year }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+            TrackSort.RECENT -> list.sortedWith(compareByDescending<MusicTrack> { it.dateAdded }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+            TrackSort.OLDEST -> list.sortedWith(compareBy<MusicTrack> { it.dateAdded }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+            TrackSort.DURATION_ASC -> list.sortedWith(compareBy<MusicTrack> { it.duration }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+            TrackSort.DURATION_DESC -> list.sortedWith(compareByDescending<MusicTrack> { it.duration }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+        }
+    }
+    val displayTracks = remember(filteredTracks, trackSort) {
+        sortedTracksBySort(filteredTracks, trackSort)
+    }
 
     LaunchedEffect(searchableTracks, searchQuery) {
         kotlinx.coroutines.delay(120L)
@@ -3075,6 +3106,37 @@ private fun CollectionScreen(
                             },
                             trailingIcon = { if (compactTracks) Icon(Icons.Rounded.Check, null) }
                         )
+                    }
+                }
+            }
+            if (selectedTrackIds.isEmpty() && searchQuery.isEmpty() && (category == "Músicas" || selectedGroup != null)) {
+                val trackSortOptions = listOf(
+                    TrackSort.TITLE_ASC to "Título A–Z",
+                    TrackSort.TITLE_DESC to "Título Z–A",
+                    TrackSort.ARTIST to "Artista",
+                    TrackSort.ALBUM to "Álbum",
+                    TrackSort.YEAR_DESC to "Ano mais recentes",
+                    TrackSort.YEAR_ASC to "Ano mais antigos",
+                    TrackSort.RECENT to "Adicionados recentemente",
+                    TrackSort.OLDEST to "Adicionados antigamente",
+                    TrackSort.DURATION_ASC to "Duração menor→maior",
+                    TrackSort.DURATION_DESC to "Duração maior→menor"
+                )
+                Box {
+                    IconButton(onClick = { showSortMenu = true }) {
+                        Icon(Icons.Rounded.Sort, "Ordenar faixas", tint = Color.White)
+                    }
+                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                        trackSortOptions.forEach { (sortOption, sortLabel) ->
+                            DropdownMenuItem(
+                                text = { Text(sortLabel) },
+                                onClick = {
+                                    setTrackSort(sortOption)
+                                    showSortMenu = false
+                                },
+                                trailingIcon = { if (trackSort == sortOption) Icon(Icons.Rounded.Check, null) }
+                            )
+                        }
                     }
                 }
             }
@@ -3417,7 +3479,7 @@ private fun CollectionScreen(
                                 val track = entity.toMusicTrack()
                                 CollectionTrackRow(
                                     track, favoriteIds, playlists,
-                                    { selectedTrack -> onPlay(selectedTrack, tracksOfGroup(selectedGroup)) },
+                                    { selectedTrack -> onPlay(selectedTrack, sortedTracksBySort(tracksOfGroup(selectedGroup), trackSort)) },
                                     onToggleFavorite, onAddToPlaylist, onEditMetadata,
                                     track.id == currentTrackId, isPlaying,
                                     selectionMode = selectedTrackIds.isNotEmpty(),

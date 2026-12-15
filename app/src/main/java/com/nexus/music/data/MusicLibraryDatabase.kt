@@ -118,14 +118,14 @@ internal fun planMusicLibraryDiff(
 
 @Dao
 interface MusicTrackDao {
-    @Query("SELECT * FROM music_tracks ORDER BY title COLLATE NOCASE ASC")
-    fun pagingSource(): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT * FROM music_tracks ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
+    fun pagingSource(sort: Int): PagingSource<Int, MusicTrackEntity>
 
     @Query("SELECT * FROM music_tracks ORDER BY title COLLATE NOCASE ASC")
     suspend fun getAll(): List<MusicTrackEntity>
 
-    @Query("SELECT * FROM music_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%' OR genre LIKE '%' || :query || '%' OR CAST(year AS TEXT) LIKE '%' || :query || '%' ORDER BY title COLLATE NOCASE ASC")
-    fun searchPagingSource(query: String): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT * FROM music_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' OR album LIKE '%' || :query || '%' OR genre LIKE '%' || :query || '%' OR CAST(year AS TEXT) LIKE '%' || :query || '%' ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
+    fun searchPagingSource(query: String, sort: Int): PagingSource<Int, MusicTrackEntity>
 
     @Query("SELECT COUNT(*) FROM music_tracks")
     suspend fun count(): Int
@@ -169,20 +169,20 @@ interface MusicTrackDao {
     @Query("SELECT CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END AS name, COUNT(*) AS trackCount FROM music_tracks GROUP BY name ORDER BY name COLLATE NOCASE ASC")
     fun folderGroupsPagingSource(): PagingSource<Int, MusicGroupCount>
 
-    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) = :group ORDER BY title COLLATE NOCASE ASC")
-    fun albumTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(album) = '' THEN 'Álbum desconhecido' ELSE album END) = :group ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
+    fun albumTracksPagingSource(group: String, sort: Int): PagingSource<Int, MusicTrackEntity>
 
-    @Query("SELECT music_tracks.* FROM music_tracks INNER JOIN track_artists ON track_artists.trackId = music_tracks.id WHERE track_artists.artistName = :group ORDER BY music_tracks.title COLLATE NOCASE ASC")
-    fun artistTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT music_tracks.* FROM music_tracks INNER JOIN track_artists ON track_artists.trackId = music_tracks.id WHERE track_artists.artistName = :group ORDER BY CASE WHEN :sort = 0 THEN music_tracks.title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN music_tracks.title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN music_tracks.artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN music_tracks.album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN music_tracks.year END DESC, CASE WHEN :sort = 5 THEN music_tracks.year END ASC, CASE WHEN :sort = 6 THEN music_tracks.dateAdded END DESC, CASE WHEN :sort = 7 THEN music_tracks.dateAdded END ASC, CASE WHEN :sort = 8 THEN music_tracks.duration END ASC, CASE WHEN :sort = 9 THEN music_tracks.duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN music_tracks.title END COLLATE NOCASE ASC, music_tracks.id ASC")
+    fun artistTracksPagingSource(group: String, sort: Int): PagingSource<Int, MusicTrackEntity>
 
-    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END) = :group ORDER BY title COLLATE NOCASE ASC")
-    fun genreTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(genre) = '' THEN 'Gênero não informado' ELSE genre END) = :group ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
+    fun genreTracksPagingSource(group: String, sort: Int): PagingSource<Int, MusicTrackEntity>
 
-    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END) = :group ORDER BY title COLLATE NOCASE ASC")
-    fun yearTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE 'Ano não informado' END) = :group ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
+    fun yearTracksPagingSource(group: String, sort: Int): PagingSource<Int, MusicTrackEntity>
 
-    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END) = :group ORDER BY title COLLATE NOCASE ASC")
-    fun folderTracksPagingSource(group: String): PagingSource<Int, MusicTrackEntity>
+    @Query("SELECT * FROM music_tracks WHERE (CASE WHEN TRIM(folder) = '' THEN 'Pasta desconhecida' ELSE folder END) = :group ORDER BY CASE WHEN :sort = 0 THEN title END COLLATE NOCASE ASC, CASE WHEN :sort = 1 THEN title END COLLATE NOCASE DESC, CASE WHEN :sort = 2 THEN artist END COLLATE NOCASE ASC, CASE WHEN :sort = 3 THEN album END COLLATE NOCASE ASC, CASE WHEN :sort = 4 THEN year END DESC, CASE WHEN :sort = 5 THEN year END ASC, CASE WHEN :sort = 6 THEN dateAdded END DESC, CASE WHEN :sort = 7 THEN dateAdded END ASC, CASE WHEN :sort = 8 THEN duration END ASC, CASE WHEN :sort = 9 THEN duration END DESC, CASE WHEN :sort IN (2, 3, 4, 5, 6, 7, 8, 9) THEN title END COLLATE NOCASE ASC, id ASC")
+    fun folderTracksPagingSource(group: String, sort: Int): PagingSource<Int, MusicTrackEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(tracks: List<MusicTrackEntity>)
