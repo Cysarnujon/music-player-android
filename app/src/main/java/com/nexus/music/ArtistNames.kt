@@ -48,6 +48,36 @@ object ArtistNames {
         return names.ifEmpty { listOf(UNKNOWN) }
     }
 
+    /**
+     * Comma-separated credits for the editor only: split by comma, trim,
+     * drop empty segments, run each segment through the feat. split, then
+     * de-duplicate keeping first position. No UNKNOWN fallback — empty
+     * input yields an empty list. Deliberately NOT used by [allArtistsOf]
+     * or the library artist index in this slice.
+     */
+    fun splitCommaCredits(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(',')
+            .flatMap { segment ->
+                val cleaned = segment.trim()
+                if (cleaned.isEmpty() || cleaned.equals("<unknown>", ignoreCase = true)) {
+                    emptyList()
+                } else {
+                    cleaned.split(FEAT_SEPARATOR).flatMap { splitNames(it) }
+                }
+            }
+            .distinct()
+    }
+
+    /**
+     * Canonical comma spacing for the editor's artist field on save:
+     * split only on commas, trim each segment, drop empty ones and rejoin
+     * with ", " — preserving each segment's internal feat./part. format
+     * and any duplicates. Empty input yields "".
+     */
+    fun canonicalCommaArtistField(raw: String): String =
+        raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+
     /** Featured artists named only inside the track title, if any. */
     fun featuredFromTitle(title: String): List<String> {
         val fromBrackets = TITLE_FEAT_BRACKET.findAll(title)

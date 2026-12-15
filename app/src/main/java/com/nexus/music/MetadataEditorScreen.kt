@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,8 +36,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -199,6 +204,12 @@ fun MetadataEditorScreen(
     val genreTargetCurrentGenres = remember(genreTargetTracks) {
         genreTargetTracks.groupingBy { it.genre.ifBlank { "Gênero não informado" } }
             .eachCount().entries.sortedByDescending { it.value }.take(3)
+    }
+    val existingGenres = remember(libraryTracks) {
+        libraryTracks.groupingBy { it.genre.trim() }.eachCount().entries
+            .filter { it.key.isNotEmpty() && it.key != "Gênero não informado" }
+            .sortedBy { it.key.lowercase() }
+            .map { it.key to it.value }
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -388,6 +399,7 @@ fun MetadataEditorScreen(
 
     fun doSave() {
         val uri = selectedUri ?: return
+        ArtistNames.canonicalCommaArtistField(artist).takeIf { it.isNotEmpty() }?.let { artist = it }
         // Capture values up-front: the IO block reads state sequentially, so
         // edits made during the save would otherwise be half-written and
         // then marked as saved by markLoadedSnapshot().
@@ -773,6 +785,11 @@ fun MetadataEditorScreen(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 )
+                GenrePickerField(
+                    genres = existingGenres,
+                    enabled = !busy,
+                    onPick = { artistGenreInput = it }
+                )
                 genreTargetSuggestion?.let { suggestion ->
                     TextButton(
                         onClick = { artistGenreInput = suggestion },
@@ -832,8 +849,53 @@ fun MetadataEditorScreen(
                 Text("Informações principais", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
                 EditTagField("Título", title, enabled = !busy) { title = it }
                 EditTagField("Artista", artist, enabled = !busy) { artist = it }
+                val commaCredits = ArtistNames.splitCommaCredits(artist)
+                if (commaCredits.isNotEmpty()) {
+                    val genreSuggestionsByCredit = remember(commaCredits, libraryTracks) {
+                        commaCredits.mapNotNull { credit ->
+                            suggestedGenreForArtist(credit, tracksOfGenreArtist(credit))?.let { credit to it }
+                        }
+                    }
+                    val genreGroups = remember(genreSuggestionsByCredit) {
+                        genreSuggestionsByCredit.groupBy({ it.second }, { it.first })
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 136.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        commaCredits.forEach { credit ->
+                            AssistChip(
+                                onClick = {
+                                    genreArtistTarget = credit
+                                    genreSuggestionsByCredit.firstOrNull { it.first == credit }?.let { genre = it.second }
+                                },
+                                enabled = !busy,
+                                label = { Text(credit) }
+                            )
+                        }
+                        genreGroups.entries.take(3).forEach { (genreName, artists) ->
+                            TextButton(
+                                onClick = { genre = genreName },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("$genreName: ${artists.joinToString(", ")}", color = Color(0xFFB6F36B))
+                            }
+                        }
+                        if (genreGroups.size > 3) {
+                            Text("(+${genreGroups.size - 3} gêneros)", color = Color(0xFF9298A5), fontSize = 11.sp)
+                        }
+                    }
+                }
                 EditTagField("Álbum", album, enabled = !busy) { album = it }
                 EditTagField("Gênero", genre, enabled = !busy) { genre = it }
+                GenrePickerField(
+                    genres = existingGenres,
+                    enabled = !busy,
+                    onPick = { genre = it },
+                    suggestion = genreTargetSuggestion,
+                    suggestionLabel = "Sugestão para $genreTargetName"
+                )
                 EditTagField("Ano", year, enabled = !busy) { year = it }
                 Text("Créditos e organização", color = Color(0xFFB6F36B), fontWeight = FontWeight.Bold)
                 EditTagField("Artista do álbum", albumArtist, enabled = !busy) { albumArtist = it }
@@ -1031,6 +1093,48 @@ fun MetadataEditorScreen(
             },
             confirmButton = { TextButton(onClick = { showArtistPicker = false }) { Text("Fechar") } }
         )
+    }
+}
+
+@Composable
+private fun GenrePickerField(
+    genres: List<Pair<String, Int>>,
+    enabled: Boolean,
+    onPick: (String) -> Unit,
+    suggestion: String? = null,
+    suggestionLabel: String? = null,
+    emptyText: String = "Nenhum gênero na biblioteca ainda. Digite um novo acima."
+) {
+    var expanded by remember { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }, enabled = enabled) {
+        Text(if (expanded) "Recolher gêneros da biblioteca" else "Escolher gênero da biblioteca")
+        Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null)
+    }
+    if (expanded) {
+        if (suggestion != null) {
+            TextButton(
+                onClick = { onPick(suggestion); expanded = false },
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("$suggestionLabel: $suggestion", color = Color(0xFFB6F36B))
+            }
+        }
+        if (genres.isEmpty()) {
+            Text(emptyText, color = Color(0xFF9298A5), fontSize = 12.sp)
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 216.dp)) {
+                items(genres, key = { it.first }) { (name, count) ->
+                    TextButton(
+                        onClick = { onPick(name); expanded = false },
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("$name • $count faixas")
+                    }
+                }
+            }
+        }
     }
 }
 

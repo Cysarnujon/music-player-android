@@ -111,6 +111,47 @@ class ArtistNamesTest {
     }
 
     @Test
+    fun commaCreditsSplitAndCombineWithFeatCredits() {
+        assertEquals(listOf("Artist A"), ArtistNames.splitCommaCredits("Artist A"))
+        assertEquals(listOf("Artist A", "Artist B"), ArtistNames.splitCommaCredits("Artist A,Artist B"))
+        assertEquals(listOf("Artist A", "Artist B"), ArtistNames.splitCommaCredits("Artist A, Artist B"))
+        assertEquals(listOf("Artist A", "B", "C"), ArtistNames.splitCommaCredits("Artist A, B feat. C"))
+        assertEquals(listOf("Artist A", "B", "C"), ArtistNames.splitCommaCredits("Artist A feat. B, C"))
+        assertEquals(
+            listOf("A", "B", "C", "D", "E"),
+            ArtistNames.splitCommaCredits("A, B feat. C, D part. E")
+        )
+    }
+
+    @Test
+    fun commaCreditsTrimSkipEmptyAndDedupeByFirstPosition() {
+        assertEquals(listOf("A", "B"), ArtistNames.splitCommaCredits("  A  ,  B "))
+        assertEquals(listOf("A", "B"), ArtistNames.splitCommaCredits("A,,B,"))
+        assertEquals(listOf("A", "B"), ArtistNames.splitCommaCredits("A, B, A"))
+        assertEquals(listOf("A", "B", "C"), ArtistNames.splitCommaCredits("A,B,C"))
+        assertEquals(listOf("A", "B", "C", "D"), ArtistNames.splitCommaCredits("A, B, C, D"))
+    }
+
+    @Test
+    fun commaCreditsBlankInputIsEmptyWithoutUnknownFallback() {
+        assertEquals(emptyList<String>(), ArtistNames.splitCommaCredits(""))
+        assertEquals(emptyList<String>(), ArtistNames.splitCommaCredits("   "))
+        assertEquals(emptyList<String>(), ArtistNames.splitCommaCredits(" , ,"))
+    }
+
+    @Test
+    fun canonicalCommaArtistFieldPreservesSegmentInternals() {
+        assertEquals("A feat. B", ArtistNames.canonicalCommaArtistField("A feat. B"))
+        assertEquals("A, B, C", ArtistNames.canonicalCommaArtistField("A,B , C"))
+        assertEquals("A, B", ArtistNames.canonicalCommaArtistField("A,,B,"))
+        assertEquals("A, B", ArtistNames.canonicalCommaArtistField("A, B"))
+        assertEquals("A, A", ArtistNames.canonicalCommaArtistField("A,A"))
+        assertEquals("", ArtistNames.canonicalCommaArtistField(""))
+        assertEquals("", ArtistNames.canonicalCommaArtistField("   "))
+        assertEquals("", ArtistNames.canonicalCommaArtistField(" , ,"))
+    }
+
+    @Test
     fun primaryArtistIsTheFirstCredit() {
         assertEquals(
             "Artist A",
