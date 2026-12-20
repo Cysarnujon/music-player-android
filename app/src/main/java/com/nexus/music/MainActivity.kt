@@ -74,6 +74,8 @@ import java.util.concurrent.Executor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import com.nexus.music.data.LocalMusicRepository
@@ -197,6 +199,7 @@ private fun NexusMusicApp() {
     var stopAfterCurrent by rememberSaveable { mutableStateOf(false) }
     var sleepTimerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var mediaStoreRefreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val libraryRefreshMutex = remember { Mutex() }
 
     BackHandler(enabled = drawerState.isOpen || sideDestination != null || showFullPlayer || (selectedTab == "Playlists" && openedPlaylist != null) || tabBackStack.size > 1) {
         when {
@@ -213,40 +216,42 @@ private fun NexusMusicApp() {
     var permissionDenied by remember { mutableStateOf(false) }
 
     suspend fun refreshLibrary() {
-        libraryLoading = true
-        libraryProgress = 0
-        try {
-            // Show the last complete local index immediately while MediaStore refreshes.
-            val cachedTracks = withContext(Dispatchers.IO) {
-                runCatching { musicRepository.cachedTracks() }.getOrDefault(emptyList())
-            }
-            if (cachedTracks.isNotEmpty()) {
-                tracks = cachedTracks
-                libraryProgress = 10
-            }
-
-            val scannedTracks = withContext(Dispatchers.IO) {
-                loadLocalMusic(context) { progress ->
-                    coroutineScope.launch { libraryProgress = (progress * 65 / 100).coerceIn(10, 65) }
+        libraryRefreshMutex.withLock {
+            libraryLoading = true
+            libraryProgress = 0
+            try {
+                // Show the last complete local index immediately while MediaStore refreshes.
+                val cachedTracks = withContext(Dispatchers.IO) {
+                    runCatching { musicRepository.cachedTracks() }.getOrDefault(emptyList())
                 }
+                if (cachedTracks.isNotEmpty()) {
+                    tracks = cachedTracks
+                    libraryProgress = 10
+                }
+
+                val scannedTracks = withContext(Dispatchers.IO) {
+                    loadLocalMusic(context) { progress ->
+                        coroutineScope.launch { libraryProgress = (progress * 65 / 100).coerceIn(10, 65) }
+                    }
+                }
+                // Load genre metadata before committing the refreshed index.
+                libraryProgress = 72
+                val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
+                libraryProgress = 88
+                val refreshedTracks = scannedTracks.map { track ->
+                    track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
+                }
+                // Persist only a fully completed MediaStore scan; never replace the cache on failure.
+                withContext(Dispatchers.IO) {
+                    runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
+                }
+                tracks = refreshedTracks
+                genresLoaded = true
+                libraryProgress = 100
+                kotlinx.coroutines.delay(250)
+            } finally {
+                libraryLoading = false
             }
-            // Load genre metadata before committing the refreshed index.
-            libraryProgress = 72
-            val genreMap = withContext(Dispatchers.IO) { loadAudioGenres(context) }
-            libraryProgress = 88
-            val refreshedTracks = scannedTracks.map { track ->
-                track.copy(genre = genreMap[track.id] ?: "Gênero não informado")
-            }
-            // Persist only a fully completed MediaStore scan; never replace the cache on failure.
-            withContext(Dispatchers.IO) {
-                runCatching { musicRepository.synchronizeFromMediaStore(refreshedTracks) }
-            }
-            tracks = refreshedTracks
-            genresLoaded = true
-            libraryProgress = 100
-            kotlinx.coroutines.delay(250)
-        } finally {
-            libraryLoading = false
         }
     }
 
