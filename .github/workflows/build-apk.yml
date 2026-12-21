@@ -105,6 +105,67 @@ jobs:
           fi
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           "$sdk_root/emulator/emulator" -accel-check
+      - name: Prepare API 29 per-test diagnostic
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/api29-smoke-diagnostic.sh" <<'BASH'
+          #!/usr/bin/env bash
+          set -uo pipefail
+
+          diagnostics="$RUNNER_TEMP/api29-smoke-diagnostics"
+          mkdir -p "$diagnostics"
+
+          collect_diagnostics() {
+            local label="$1"
+            timeout 20s adb logcat -d -v threadtime > "$diagnostics/$label-logcat.txt" 2>&1 || true
+            timeout 20s adb shell dumpsys activity > "$diagnostics/$label-activity.txt" 2>&1 || true
+            timeout 20s adb shell ps -A > "$diagnostics/$label-device-processes.txt" 2>&1 || true
+            ps auxww > "$diagnostics/$label-runner-processes.txt" 2>&1 || true
+          }
+
+          on_exit() {
+            local result=$?
+            trap - EXIT
+            collect_diagnostics final
+            exit "$result"
+          }
+          trap on_exit EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          timeout 60s adb wait-for-device || exit $?
+          timeout --kill-after=10s 600s ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest || exit $?
+
+          tests=(
+            'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeAcceptedAndTagsAreReread'
+            'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeDeclinedWithoutChangingTags'
+            'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWritePromptCanBeCancelledWithoutChangingTags'
+            'com.nexus.music.SafWriteSmokeTest#testDocumentsProviderRequiresGrantThenWritesAndRereadsTags'
+          )
+          failed=0
+          for test in "${tests[@]}"; do
+            name="${test##*#}"
+            echo "Running API 29 test: $test"
+            if timeout --kill-after=10s 120s ./gradlew --console=plain :app:connectedDebugAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.class="$test" > "$diagnostics/$name-gradle.txt" 2>&1; then
+              result=0
+            else
+              result=$?
+            fi
+            cat "$diagnostics/$name-gradle.txt"
+            if [[ "$result" -ne 0 ]] || ! grep -Eq 'Starting 1 tests? on ' "$diagnostics/$name-gradle.txt"; then
+              echo "$test: FAILED (exit $result or no single-test execution)" | tee -a "$diagnostics/summary.txt"
+              failed=1
+            else
+              echo "$test: PASS" | tee -a "$diagnostics/summary.txt"
+            fi
+            # Collect before force-stopping a timed-out test and before the action kills the emulator.
+            collect_diagnostics "$name"
+            timeout 15s adb shell am force-stop com.nexus.music.test || true
+            timeout 15s adb shell am force-stop com.nexus.music || true
+          done
+          exit "$failed"
+          BASH
       - name: Run MediaStore and SAF instrumented smoke tests (API 29)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -113,7 +174,14 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: adb wait-for-device && ./gradlew connectedDebugAndroidTest
+          script: bash "$RUNNER_TEMP/api29-smoke-diagnostic.sh"
+      - name: Upload API 29 diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-api29-diagnostics
+          path: ${{ runner.temp }}/api29-smoke-diagnostics
+          if-no-files-found: warn
       - name: Run MediaStore and SAF instrumented smoke tests (API 34)
         uses: reactivecircus/android-emulator-runner@v2
         with:
