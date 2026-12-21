@@ -2,16 +2,18 @@ package com.nexus.music
 
 import android.Manifest
 import android.app.RecoverableSecurityException
-import android.content.ContentValues
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -226,7 +228,10 @@ private class WriteSmokeHarness {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     val target: Context = instrumentation.targetContext
     private val creator: Context = instrumentation.context
-    private val createdMedia = mutableListOf<Uri>()
+    private val createdMediaNames = mutableListOf<String>()
+    private val shellPackage = "com.android.shell"
+    private val audioCollection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    private val smokeDirectory = "/sdcard/${Environment.DIRECTORY_MUSIC}/CueSmoke"
 
     fun grantAudioReadPermission() {
         val permission = if (Build.VERSION.SDK_INT >= 33) {
@@ -238,34 +243,51 @@ private class WriteSmokeHarness {
     }
 
     fun createAudio(name: String): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, "$name.wav")
-            put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
-            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/CueSmoke/")
-            put(MediaStore.Audio.Media.IS_PENDING, 1)
-        }
-        val uri = requireNotNull(
-            creator.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+        require(name.matches(Regex("[A-Za-z0-9-]+"))) { "Fixture name contains unsafe characters" }
+        val displayName = "$name.wav"
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}='$displayName'"
+        val filePath = "$smokeDirectory/$displayName"
+        createdMediaNames += displayName
+        val encodedAudio = Base64.encodeToString(SmokeAudio.wavBytes(), Base64.NO_WRAP)
+        val shellOutput = runShellCommand(
+            """
+            set -e
+            content delete --uri '$audioCollection' --where "$selection"
+            mkdir -p '$smokeDirectory'
+            content insert --uri '$audioCollection' \\
+                --bind _display_name:s:$displayName \\
+                --bind mime_type:s:audio/wav \\
+                --bind relative_path:s:${Environment.DIRECTORY_MUSIC}/CueSmoke/ \\
+                --bind owner_package_name:s:$shellPackage \\
+                --bind is_pending:i:1
+            printf '%s' '$encodedAudio' | base64 -d > '$filePath'
+            content update --uri '$audioCollection' --bind is_pending:i:0 --where "$selection"
+            printf '%s' '__FIXTURE_READY__'
+            """.trimIndent()
         )
-        createdMedia += uri
-        creator.contentResolver.openOutputStream(uri, "w")!!.use { it.write(SmokeAudio.wavBytes()) }
-        creator.contentResolver.update(uri, ContentValues().apply {
-            put(MediaStore.Audio.Media.IS_PENDING, 0)
-        }, null, null)
-        val owner = creator.contentResolver.query(
-            uri,
-            arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
-            null,
-            null,
+        assertTrue("Shell did not finish creating the MediaStore fixture: $shellOutput", shellOutput.contains("__FIXTURE_READY__"))
+
+        val (id, owner) = creator.contentResolver.query(
+            audioCollection,
+            arrayOf(MediaStore.Audio.Media._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+            arrayOf(displayName),
             null
         )!!.use { cursor ->
+            assertEquals("Expected exactly one shell-created MediaStore fixture", 1, cursor.count)
             assertTrue(cursor.moveToFirst())
-            cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME))
+            cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)) to
+                cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME))
         }
-        assertEquals("The fixture must be owned by the test package", creator.packageName, owner)
+        assertEquals("The fixture must be owned by the external shell package", shellPackage, owner)
         assertTrue("Fixture owner must differ from the app under test", owner != target.packageName)
-        return uri
+        return ContentUris.withAppendedId(audioCollection, id)
     }
+
+    private fun runShellCommand(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command)
+        ).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
 
     fun blockedWrite(uri: Uri, album: String): Throwable {
         val failure = runCatching { writeAndVerifyAlbum(uri, album) }.exceptionOrNull()
@@ -312,8 +334,19 @@ private class WriteSmokeHarness {
     }
 
     fun deleteCreatedMedia() {
-        createdMedia.forEach { uri -> runCatching { creator.contentResolver.delete(uri, null, null) } }
-        createdMedia.clear()
+        createdMediaNames.forEach { displayName ->
+            val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}='$displayName'"
+            runCatching {
+                runShellCommand(
+                    """
+                    set -e
+                    content delete --uri '$audioCollection' --where "$selection"
+                    rm -f '$smokeDirectory/$displayName'
+                    """.trimIndent()
+                )
+            }
+        }
+        createdMediaNames.clear()
     }
 
     private fun waitForPrompt(device: UiDevice) {
