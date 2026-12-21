@@ -159,57 +159,55 @@ class SafWriteSmokeTest {
             SmokeDocumentsProvider.DOCUMENT_ID
         )
         val expected = "SAF smoke album"
+        val fixtureFile = File(providerContext.cacheDir, SmokeDocumentsProvider.FILE_NAME)
+        fixtureFile.writeBytes(SmokeAudio.wavBytes())
+        val before = fixtureFile.readBytes()
 
-        providerContext.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(SmokeAudio.wavBytes()) }
-        val flags = target.contentResolver.query(
-            uri,
-            arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
-            null,
-            null,
-            null
-        )!!.use { cursor ->
-            assertTrue(cursor.moveToFirst())
-            cursor.getInt(cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
-        }
-        assertTrue(flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0)
-        val supportsWrite = flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0
-        assertNotNull(bulkSourceNotEditableReason(false, true, false, supportsWrite))
-
-        val before = providerContext.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
         val denied = runCatching { writeSafAlbum(target, uri, "Should not be written") }.exceptionOrNull()
-        assertNotNull("Writing without a SAF grant must fail", denied)
-        assertTrue(
-            before.contentEquals(
-                providerContext.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            )
-        )
+        assertTrue("Writing without a SAF grant must be denied", denied is SecurityException)
+        assertTrue("A denied write must leave the fixture unchanged", before.contentEquals(fixtureFile.readBytes()))
 
+        val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         providerContext.grantUriPermission(
             target.packageName,
             uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            grantFlags
         )
-        assertEquals(
-            PackageManager.PERMISSION_GRANTED,
-            target.checkUriPermission(
-                uri,
-                Process.myPid(),
-                target.applicationInfo.uid,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-        )
-        assertNull(bulkSourceNotEditableReason(false, true, true, supportsWrite))
-        writeSafAlbum(target, uri, expected)
-
-        val finalFile = copyToCache(target, uri)
         try {
-            assertEquals(expected, AudioFileIO.read(finalFile).tagOrCreateAndSetDefault.getFirst(FieldKey.ALBUM))
-        } finally {
-            finalFile.delete()
-            providerContext.revokeUriPermission(
+            val flags = target.contentResolver.query(
                 uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
+                null,
+                null,
+                null
+            )!!.use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                cursor.getInt(cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
+            }
+            assertTrue(flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0)
+            val supportsWrite = flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0
+            assertNotNull(bulkSourceNotEditableReason(false, true, false, supportsWrite))
+            assertEquals(
+                PackageManager.PERMISSION_GRANTED,
+                target.checkUriPermission(
+                    uri,
+                    Process.myPid(),
+                    target.applicationInfo.uid,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
             )
+            assertNull(bulkSourceNotEditableReason(false, true, true, supportsWrite))
+            writeSafAlbum(target, uri, expected)
+
+            val finalFile = copyToCache(target, uri)
+            try {
+                assertEquals(expected, AudioFileIO.read(finalFile).tagOrCreateAndSetDefault.getFirst(FieldKey.ALBUM))
+            } finally {
+                finalFile.delete()
+            }
+        } finally {
+            providerContext.revokeUriPermission(uri, grantFlags)
+            fixtureFile.delete()
         }
     }
 
@@ -284,10 +282,15 @@ private class WriteSmokeHarness {
         return ContentUris.withAppendedId(audioCollection, id)
     }
 
-    private fun runShellCommand(command: String): String =
-        ParcelFileDescriptor.AutoCloseInputStream(
-            instrumentation.uiAutomation.executeShellCommand(command)
+    private fun runShellCommand(command: String): String {
+        // API 29 UiAutomationConnection uses Runtime.exec(command), not a shell.
+        // Keep the `sh -c` script as one whitespace-free argument by encoding it.
+        val encodedCommand = Base64.encodeToString(command.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        val shellCommand = "/system/bin/sh -c printf\${IFS}%s\${IFS}$encodedCommand|base64\${IFS}-d|sh"
+        return ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(shellCommand)
         ).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+    }
 
     fun blockedWrite(uri: Uri, album: String): Throwable {
         val failure = runCatching { writeAndVerifyAlbum(uri, album) }.exceptionOrNull()
