@@ -55,6 +55,7 @@ android {
             }
         }
     }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     lint {
         // Legacy UnsafeOptInUsageError (Media3) entries are frozen in the
         // baseline; lintDebug still gates NEW issues in CI.
@@ -85,6 +86,8 @@ dependencies {
     implementation("androidx.paging:paging-compose:3.3.2")
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("net.jthink:jaudiotagger:3.0.1")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testRuntimeOnly("org.conscrypt:conscrypt-openjdk-uber:2.6.0")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

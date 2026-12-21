@@ -130,6 +130,28 @@ internal fun bulkSourceNotEditableReason(
     else -> null
 }
 
+internal class BulkScanCompletionBarrier(
+    expectedCallbacks: Int,
+    private val onAllScansComplete: () -> Unit
+) {
+    private var remainingCallbacks = expectedCallbacks
+    private var completed = false
+
+    init {
+        require(expectedCallbacks > 0)
+    }
+
+    @Synchronized
+    fun onScanComplete() {
+        if (completed) return
+        remainingCallbacks -= 1
+        if (remainingCallbacks == 0) {
+            completed = true
+            onAllScansComplete()
+        }
+    }
+}
+
 internal fun bulkRemainingIndexesAfterCancel(targets: List<Int>, completed: Set<Int>): List<Int> =
     targets.filterNot { it in completed }
 

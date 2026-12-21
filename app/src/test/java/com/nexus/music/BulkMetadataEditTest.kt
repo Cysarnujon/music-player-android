@@ -111,6 +111,21 @@ class BulkMetadataEditTest {
     }
 
     @Test
+    fun mediaScannerCallbacksRefreshLibraryOnceAfterAllFilesComplete() {
+        var refreshCount = 0
+        val barrier = BulkScanCompletionBarrier(expectedCallbacks = 3) { refreshCount += 1 }
+
+        barrier.onScanComplete()
+        assertEquals(0, refreshCount)
+        barrier.onScanComplete()
+        assertEquals(0, refreshCount)
+        barrier.onScanComplete()
+        assertEquals(1, refreshCount)
+        barrier.onScanComplete()
+        assertEquals(1, refreshCount)
+    }
+
+    @Test
     fun retryTargetsOnlyFailedOrPermissionDeniedTracks() {
         val statuses = listOf(
             BulkTrackWriteStatus.SUCCESS,

@@ -169,11 +169,12 @@ internal fun BulkMetadataEditorDialog(
 
     fun notifyLibraryAfterWrites() {
         if (!anyWriteCompleted) return
-        val paths = savedPaths.distinct().toTypedArray()
+        val paths = savedPaths.distinct().filter { it.isNotBlank() }.toTypedArray()
         if (fullRefreshRequired || paths.isEmpty()) {
             onLibraryModified()
         } else {
-            MediaScannerConnection.scanFile(context, paths, null) { _, _ -> onLibraryModified() }
+            val refreshBarrier = BulkScanCompletionBarrier(paths.size, onLibraryModified)
+            MediaScannerConnection.scanFile(context, paths, null) { _, _ -> refreshBarrier.onScanComplete() }
         }
     }
 
