@@ -294,14 +294,18 @@ private class WriteSmokeHarness {
         )
         assertTrue("Shell did not finish creating the MediaStore fixture: $shellOutput", shellOutput.contains("__FIXTURE_READY__"))
 
-        val (id, owner) = creator.contentResolver.query(
+        val fixtureSelection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ?" +
+            " AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?" +
+            " AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?" +
+            " AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+        val (id, owner) = target.contentResolver.query(
             audioCollection,
             arrayOf(MediaStore.Audio.Media._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
-            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
-            arrayOf(displayName),
+            fixtureSelection,
+            arrayOf(displayName, "${Environment.DIRECTORY_MUSIC}/CueSmoke/", shellPackage),
             null
         )!!.use { cursor ->
-            assertEquals("Expected exactly one shell-created MediaStore fixture", 1, cursor.count)
+            assertEquals("Expected exactly one published shell-created MediaStore fixture", 1, cursor.count)
             assertTrue(cursor.moveToFirst())
             cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)) to
                 cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME))

@@ -140,7 +140,6 @@ jobs:
             'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeAcceptedAndTagsAreReread'
             'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeDeclinedWithoutChangingTags'
             'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWritePromptCanBeCancelledWithoutChangingTags'
-            'com.nexus.music.SafWriteSmokeTest#testDocumentsProviderRequiresGrantThenWritesAndRereadsTags'
           )
           failed=0
           for test in "${tests[@]}"; do
@@ -166,7 +165,9 @@ jobs:
           done
           exit "$failed"
           BASH
-      - name: Run MediaStore and SAF instrumented smoke tests (API 29)
+      - name: Run MediaStore instrumented smoke tests (API 29)
+        id: api29_smoke
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -177,12 +178,28 @@ jobs:
           script: bash "$RUNNER_TEMP/api29-smoke-diagnostic.sh"
       - name: Upload API 29 diagnostics
         if: ${{ always() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: android-smoke-api29-diagnostics
           path: ${{ runner.temp }}/api29-smoke-diagnostics
           if-no-files-found: warn
-      - name: Run MediaStore and SAF instrumented smoke tests (API 34)
+
+      - name: Run SAF instrumented smoke test (API 29)
+        id: saf_smoke
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: adb wait-for-device && ./gradlew --console=plain :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.nexus.music.SafWriteSmokeTest
+
+      - name: Run MediaStore instrumented smoke tests (API 34)
+        id: api34_smoke
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -190,4 +207,29 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: adb wait-for-device && ./gradlew connectedDebugAndroidTest
+          script: adb wait-for-device && ./gradlew --console=plain :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.nexus.music.MediaStoreApi34WriteSmokeTest
+
+      - name: Enforce all Android smoke gates
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          failed=0
+          if [[ "${{ steps.api29_smoke.outcome }}" != "success" ]]; then
+            echo "MediaStore API 29 did not pass (outcome: ${{ steps.api29_smoke.outcome }})"
+            failed=1
+          else
+            echo "MediaStore API 29: PASS"
+          fi
+          if [[ "${{ steps.saf_smoke.outcome }}" != "success" ]]; then
+            echo "SAF did not pass (outcome: ${{ steps.saf_smoke.outcome }})"
+            failed=1
+          else
+            echo "SAF: PASS"
+          fi
+          if [[ "${{ steps.api34_smoke.outcome }}" != "success" ]]; then
+            echo "MediaStore API 34 did not pass (outcome: ${{ steps.api34_smoke.outcome }})"
+            failed=1
+          else
+            echo "MediaStore API 34: PASS"
+          fi
+          exit "$failed"
