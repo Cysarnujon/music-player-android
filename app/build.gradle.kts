@@ -87,7 +87,9 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("net.jthink:jaudiotagger:3.0.1")
     testImplementation("org.robolectric:robolectric:4.14.1")
-    testRuntimeOnly("org.conscrypt:conscrypt-openjdk-uber:2.6.0")
+    if (System.getProperty("os.arch") == "aarch64") {
+        testRuntimeOnly("org.conscrypt:conscrypt-openjdk-uber:2.6.0")
+    }
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
