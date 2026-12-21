@@ -2,7 +2,7 @@
 
 Player Android de áudio local, pensado para bibliotecas grandes e para preservar a biblioteca, as playlists e o estado de reprodução. Repositório: [`Cysarnujon/music-player-android`](https://github.com/Cysarnujon/music-player-android).
 
-Status desta documentação: 2026-12-21. `main` está publicado em `a5b7d5e`; a correção de lint está na branch `fix/mediastore-newapi-lint`, ainda sem commit ou push.
+Status desta documentação: 2026-12-21. `main` está publicado em `a5b7d5e`; a correção está commitada na branch `fix/mediastore-newapi-lint`, com PR #3 aberta para `main`.
 
 ## Plano geral
 
@@ -35,20 +35,20 @@ As funcionalidades abaixo foram integradas pelo merge `a5b7d5e`; as notas de val
 - **Metadados:** `MusicRecognition.kt` foi removido; a regra do projeto permanece consulta local, sem AcoustID ou busca online, inclusive opt-in.
 - **Teste focado dos mixes:** o DEV reportou 5 testes aprovados em harness Kotlin/JUnit isolado com `HomeMixes.kt`, `LocalMetadata.kt` e `HomeMixesTest.kt` reais e um stub mínimo de `MusicTrack`; QA não executou nem observou esse runner. Isso valida, conforme o reporte, o caminho puro focado, não substitui a suíte Gradle nem o build Android.
 
-### Correção de lint — branch local, ainda não publicada
+### Correção de lint — PR #3 aberta
 
-- Branch `fix/mediastore-newapi-lint`, baseada em `a5b7d5e`; contém correção dos 4 achados `NewApi` e teste de regressão para níveis API 24–28. A baseline não foi alterada.
+- Branch `fix/mediastore-newapi-lint`, baseada em `a5b7d5e`; o commit `631c88e` contém a correção dos 4 achados `NewApi` e teste de regressão para níveis API 24–28. A baseline não foi alterada.
 - Causa: `check(Build.VERSION.SDK_INT >= ...)` não é reconhecido pelo lint como guarda; as chamadas MediaStore API 29/30 foram movidas para ramos explícitos de versão.
-- Validação local observada: `:app:lintDebug` e `:app:testDebugUnitTest` terminaram com `BUILD SUCCESSFUL`. `:app:assembleDebug` estava `UP-TO-DATE`; `:app:assembleRelease` não foi concluído. A PR ainda precisa de Actions verde e revisão QA no mesmo SHA.
+- Validação local observada: `:app:lintDebug` e `:app:testDebugUnitTest` terminaram com `BUILD SUCCESSFUL`. `:app:assembleDebug` estava `UP-TO-DATE`; `:app:assembleRelease` não foi concluído. O run de push `50793003889` passou para `631c88e`; esta atualização documental gera um novo SHA, que precisa dos próprios checks e revisão QA na PR.
 
 ### Planejado / próximo passo
 
-- Enviar a branch de correção e abrir PR para o Actions validar o SHA; QA revisará o mesmo diff congelado. Só mesclar após Actions verde e revisão aprovada.
+- PR #3 está aberta. Aguardar Actions verde e revisão QA do mesmo SHA antes de mesclar.
 - Validar instalação e reprodução em dispositivo/emulador; testar Room v1→v3 sobre banco real.
 
 ### Bloqueado / não validado
 
-- `:app:assembleRelease` não foi concluído localmente nesta correção. O Actions `50783993141` valida somente o SHA publicado `a5b7d5e`; os APKs foram pulados após a falha de lint. A validação completa da correção depende do Actions da PR.
+- `:app:assembleRelease` não foi concluído localmente nesta correção. O Actions `50783993141` valida somente o SHA publicado `a5b7d5e`; os APKs foram pulados após a falha de lint. A validação completa depende dos checks Actions da PR no SHA atualizado.
 - Não há aparelho/emulador acessível para validar Room v1→v3 em banco real, instalação, reprodução em segundo plano, comportamento de Repeat em runtime ou screenshots do app executando.
 - QA registrou um risco a verificar em runtime: Activity e serviço podem tratar `STATE_ENDED` na mesma transição e, em uma corrida, disparar dois recarregamentos.
 - Os 5 testes focados reportados acima não equivalem à validação do Android completo. O run `49501066410` pertence à branch `feat/editor-novo`/SHA `6ffaccad`; não valida o merge `a5b7d5e` nem esta correção.
@@ -56,10 +56,10 @@ As funcionalidades abaixo foram integradas pelo merge `a5b7d5e`; as notas de val
 ## Etapas, contribuições, estado e próximos passos
 
 1. **Descoberta e plano — Pesquisador de Produto e Planejador:** definiram o aceite dos mixes, incluindo variantes de grafia, créditos múltiplos, IDs únicos, ordem estável e payload Home→fila. **Estado:** concluído e integrado em `a5b7d5e`.
-2. **Implementação — DEV:** corrigiu o agrupamento canônico e o payload enviado à fila, preservando as demais alterações. **Estado:** progresso publicado em `a5b7d5e`; a correção de lint está na branch local e `lintDebug`/testes unitários passaram localmente.
-3. **Revisão estática e documental — QA Android/Release:** aprovou os caminhos Artistas/Home e Repeat e revisou a precisão factual do README anterior. **Estado:** a revisão independente da correção de lint segue pendente.
+2. **Implementação — DEV:** corrigiu o agrupamento canônico e o payload enviado à fila, preservando as demais alterações. **Estado:** progresso publicado em `a5b7d5e`; correção de lint commitada em `631c88e`, com `lintDebug`/testes unitários aprovados localmente.
+3. **Revisão estática e documental — QA Android/Release:** aprovou os caminhos Artistas/Home e Repeat e revisou a precisão factual do README anterior. **Estado:** revisão independente do SHA atualizado da PR segue pendente.
 4. **UI/UX — Designer:** não houve alteração visual no residual de mixes/Repeat desta rodada; mockup e auditoria por screenshot não foram produzidos. **Estado:** não aplicável ao fix funcional em análise; verificação visual do app segue bloqueada pelo ambiente Android.
-5. **Coordenação e publicação — Coordenador:** determinou branch/PR para esta correção. **Estado:** branch local criada; próximo passo é commit/push da branch e revisão no PR; merge só com Actions verde e aprovação QA no mesmo SHA.
+5. **Coordenação e publicação — Coordenador:** determinou branch/PR para esta correção. **Estado:** branch publicada e PR #3 aberta; merge só com Actions verde e aprovação QA no mesmo SHA.
 
 ## Stack técnica
 
