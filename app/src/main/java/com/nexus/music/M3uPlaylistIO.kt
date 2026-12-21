@@ -50,7 +50,7 @@ object M3uPlaylistIO {
                 )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
                 id?.let(byId::get)
             }.getOrNull()
-            if (track != null && !resolved.containsKey(track.id)) resolved[track.id] = track
+            if (track != null && track.id !in resolved) resolved[track.id] = track
         }
         return resolved.values.toList()
     }

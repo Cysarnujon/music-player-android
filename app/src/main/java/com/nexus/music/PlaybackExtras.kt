@@ -7,7 +7,9 @@ import java.io.File
 import android.provider.OpenableColumns
 import android.util.LruCache
 import kotlin.math.pow
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,11 +25,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,6 +56,10 @@ data class PlaybackHistoryEntry(
 )
 
 object PlaybackHistoryStore {
+    // Serializes read-modify-write cycles so concurrent calls (e.g. rapid skips)
+    // cannot lose entries when recording moves off the main thread.
+    private val mutex = Mutex()
+
     fun entries(context: Context): List<PlaybackHistoryEntry> {
         val raw = context.getSharedPreferences(EXTRAS_PREFS, Context.MODE_PRIVATE)
             .getString("history", null) ?: return emptyList()
@@ -86,6 +96,19 @@ object PlaybackHistoryStore {
             .edit().putString("history", array.toString()).apply()
     }
 
+    /**
+     * Records [track] and returns the updated history. Parses and rewrites the
+     * stored JSON (up to 1000 entries) on IO under [mutex]; callers on the main
+     * thread previously paid that cost on every track change.
+     */
+    suspend fun recordAndGet(context: Context, track: MusicTrack): List<PlaybackHistoryEntry> =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                record(context, track)
+                entries(context)
+            }
+        }
+
     fun clear(context: Context) {
         context.getSharedPreferences(EXTRAS_PREFS, Context.MODE_PRIVATE)
             .edit().remove("history").apply()
@@ -95,17 +118,20 @@ object PlaybackHistoryStore {
 object ReplayGainReader {
     private val cache = LruCache<Long, Float>(512)
 
-    suspend fun volume(context: Context, track: MusicTrack): Float = withContext(Dispatchers.IO) {
-        cache.get(track.id)?.let { return@withContext it }
+    suspend fun volume(context: Context, track: MusicTrack): Float =
+        volumeFor(context, track.id, track.uri)
+
+    suspend fun volumeFor(context: Context, trackId: Long, uri: android.net.Uri): Float = withContext(Dispatchers.IO) {
+        cache.get(trackId)?.let { return@withContext it }
         val extension = runCatching {
-            context.contentResolver.query(track.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0)?.substringAfterLast('.', "mp3") else "mp3"
             } ?: "mp3"
         }.getOrDefault("mp3").takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
         val temp = runCatching { File.createTempFile("nexus-gain-", ".$extension", context.cacheDir) }.getOrNull()
             ?: return@withContext 1f
         val result = try {
-            context.contentResolver.openInputStream(track.uri)?.use { input ->
+            context.contentResolver.openInputStream(uri)?.use { input ->
                 temp.outputStream().use { output -> input.copyTo(output) }
             } ?: return@withContext 1f
             runCatching {
@@ -116,8 +142,30 @@ object ReplayGainReader {
         } finally {
             temp.delete()
         }
-        cache.put(track.id, result)
+        cache.put(trackId, result)
         result
+    }
+
+    /** True only when a parseable REPLAYGAIN_TRACK_GAIN tag is readable; the
+     *  gain factor alone (1f) cannot distinguish no-tag from a 0dB/+dB tag. */
+    suspend fun hasReadableGain(context: Context, track: MusicTrack): Boolean = withContext(Dispatchers.IO) {
+        val extension = runCatching {
+            context.contentResolver.query(track.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.substringAfterLast('.', "mp3") else "mp3"
+            } ?: "mp3"
+        }.getOrDefault("mp3").takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) } ?: "mp3"
+        val temp = runCatching { File.createTempFile("nexus-gain-check-", ".$extension", context.cacheDir) }.getOrNull()
+            ?: return@withContext false
+        try {
+            context.contentResolver.openInputStream(track.uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                ?: return@withContext false
+            runCatching {
+                val raw = AudioFileIO.read(temp).tag?.getFirst("REPLAYGAIN_TRACK_GAIN").orEmpty()
+                Regex("-?\\d+(?:\\.\\d+)?").find(raw)?.value?.toDoubleOrNull() != null
+            }.getOrDefault(false)
+        } finally {
+            temp.delete()
+        }
     }
 }
 
@@ -135,17 +183,42 @@ object LyricsRepository {
     }
 
     suspend fun loadEmbedded(context: Context, track: MusicTrack): String? = withContext(Dispatchers.IO) {
-        val temp = runCatching { File.createTempFile("nexus-lyrics-", ".audio", context.cacheDir) }.getOrNull()
+        // Jaudiotagger picks the parser by file extension: a generic suffix
+        // (the previous ".audio") made AudioFileIO.read always fail, so the
+        // embedded lyrics never loaded. Sniff the real container from the
+        // first bytes (same helper as the metadata editor), fall back to the
+        // resolver MIME type, then to "mp3".
+        val buffered = context.contentResolver.openInputStream(track.uri)?.buffered()
             ?: return@withContext null
-        try {
-            context.contentResolver.openInputStream(track.uri)?.use { input ->
+        buffered.use { input ->
+            val header = ByteArray(128)
+            input.mark(128)
+            var read = 0
+            while (read < header.size) {
+                val count = input.read(header, read, header.size - read)
+                if (count == -1) break
+                read += count
+            }
+            input.reset()
+            val extension = sniffAudioExtension(header)
+                ?: when (context.contentResolver.getType(track.uri)) {
+                    "audio/flac", "audio/x-flac" -> "flac"
+                    "audio/mp4", "audio/x-m4a" -> "m4a"
+                    "audio/ogg" -> "ogg"
+                    "audio/opus" -> "opus"
+                    "audio/wav", "audio/x-wav" -> "wav"
+                    else -> "mp3"
+                }
+            val temp = runCatching { File.createTempFile("nexus-lyrics-", ".$extension", context.cacheDir) }.getOrNull()
+                ?: return@withContext null
+            try {
                 temp.outputStream().use { output -> input.copyTo(output) }
-            } ?: return@withContext null
-            runCatching {
-                AudioFileIO.read(temp).tag?.getFirst(FieldKey.LYRICS)?.takeIf { it.isNotBlank() }
-            }.getOrNull()
-        } finally {
-            temp.delete()
+                runCatching {
+                    AudioFileIO.read(temp).tag?.getFirst(FieldKey.LYRICS)?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+            } finally {
+                temp.delete()
+            }
         }
     }
 
@@ -295,8 +368,17 @@ fun LyricsScreen(
 fun PlaybackStatsScreen(
     modifier: Modifier = Modifier,
     entries: List<PlaybackHistoryEntry>,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    tracks: List<MusicTrack> = emptyList(),
+    onPlayTrack: (MusicTrack, List<MusicTrack>) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val tracksById = remember(tracks) { tracks.associateBy { it.id } }
+    fun onEntryClick(entry: PlaybackHistoryEntry) {
+        val track = tracksById[entry.trackId]
+        if (track != null) onPlayTrack(track, tracks)
+        else Toast.makeText(context, "Faixa não encontrada", Toast.LENGTH_SHORT).show()
+    }
     val topTracks = remember(entries) {
         entries.groupBy { it.trackId }.map { (_, plays) -> plays.first() to plays.size }
             .sortedByDescending { it.second }.take(10)
@@ -325,7 +407,9 @@ fun PlaybackStatsScreen(
             } else {
                 items(topTracks) { (entry, count) ->
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface).padding(12.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ExtrasSurface)
+                            .clickable(role = Role.Button, onClickLabel = "Reproduzir ${entry.title}") { onEntryClick(entry) }
+                            .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -338,7 +422,11 @@ fun PlaybackStatsScreen(
             }
             item { Text("Tocadas recentemente", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
             items(entries.take(30)) { entry ->
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ExtrasSurface).padding(11.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ExtrasSurface)
+                        .clickable(role = Role.Button, onClickLabel = "Reproduzir ${entry.title}") { onEntryClick(entry) }
+                        .padding(11.dp)
+                ) {
                     Text(entry.title, color = Color.White, fontSize = 13.sp, maxLines = 1)
                     Text("${entry.artist} · ${entry.album}", color = ExtrasMuted, fontSize = 10.sp, maxLines = 1)
                 }

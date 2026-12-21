@@ -21,6 +21,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
+@UnstableApi
 object NexusDownloadStore {
     private const val PREFS = "nexus_music_offline_downloads"
     private const val CHANNEL_ID = "nexus_music_downloads"
@@ -88,6 +89,42 @@ object NexusDownloadStore {
             .build()
         DownloadService.sendAddDownload(context, NexusDownloadService::class.java, request, false)
         rememberId(context, id)
+    }
+
+    // The pinned Media3 (1.5.1) has no STOP_REASON_USER_PAUSED constant on
+    // Download (only STOP_REASON_NONE = 0); stop reasons are app-defined
+    // ints, so our user-pause marker is a distinctive local constant.
+    const val USER_PAUSED_STOP_REASON = 1001
+
+    fun downloadActionsFor(state: Int, stopReason: Int): Set<DownloadAction> = when (state) {
+        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> setOf(DownloadAction.Pause, DownloadAction.Remove)
+        Download.STATE_COMPLETED -> setOf(DownloadAction.Play, DownloadAction.Remove)
+        Download.STATE_FAILED -> setOf(DownloadAction.Retry, DownloadAction.Remove)
+        Download.STATE_STOPPED -> if (stopReason == USER_PAUSED_STOP_REASON) {
+            setOf(DownloadAction.Resume, DownloadAction.Remove)
+        } else {
+            setOf(DownloadAction.Remove)
+        }
+        Download.STATE_REMOVING -> emptySet()
+        Download.STATE_RESTARTING -> setOf(DownloadAction.Pause, DownloadAction.Remove)
+        else -> setOf(DownloadAction.Remove)
+    }
+
+    fun pause(context: Context, id: String) {
+        DownloadService.sendSetStopReason(context, NexusDownloadService::class.java, id, USER_PAUSED_STOP_REASON, false)
+    }
+
+    fun resume(context: Context, id: String) {
+        DownloadService.sendSetStopReason(context, NexusDownloadService::class.java, id, Download.STOP_REASON_NONE, false)
+        DownloadService.sendResumeDownloads(context, NexusDownloadService::class.java, false)
+    }
+
+    // FAILED is terminal in DownloadManager: clearing the stop reason does
+    // not restart it. Re-adding the original request merges into the same
+    // contentId row and re-queues it (no duplicate item).
+    fun retry(context: Context, request: DownloadRequest) {
+        DownloadService.sendAddDownload(context, NexusDownloadService::class.java, request, false)
+        rememberId(context, request.id)
     }
 
     fun remove(context: Context, id: String) {
@@ -164,9 +201,15 @@ object NexusDownloadStore {
     }
 }
 
+@UnstableApi
 data class OfflineTrack(val download: Download, val track: MusicTrack)
 
+enum class DownloadAction {
+    Pause, Resume, Retry, Play, Remove
+}
+
 @OptIn(UnstableApi::class)
+@UnstableApi
 class NexusDownloadService : DownloadService(
     4102,
     DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL

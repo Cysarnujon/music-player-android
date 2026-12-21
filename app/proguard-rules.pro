@@ -3,8 +3,6 @@
 -dontwarn javax.imageio.**
 -dontwarn javax.swing.**
 
-# Preserve native entry points used by the audio fingerprint library.
--keep class com.lalilu.fpcalc.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
