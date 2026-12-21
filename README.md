@@ -63,7 +63,7 @@ As funcionalidades abaixo foram integradas pelo merge `a5b7d5e`; as notas de val
 
 ## Stack técnica
 
-As versões abaixo descrevem o estado publicado e a branch local de correção:
+As versões abaixo descrevem o estado publicado e a correção em revisão na PR #3:
 
 | Camada | Tecnologia |
 | --- | --- |
