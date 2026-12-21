@@ -78,6 +78,18 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Set up Android SDK tooling
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+      - name: Install Android Emulator SDK package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk_root"
+          export ANDROID_SDK_ROOT="$sdk_root"
+          sdkmanager --install emulator
       - name: Verify KVM hardware acceleration before boot
         shell: bash
         run: |
@@ -101,7 +113,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew connectedDebugAndroidTest
+          script: adb wait-for-device && ./gradlew connectedDebugAndroidTest
       - name: Run MediaStore and SAF instrumented smoke tests (API 34)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -110,4 +122,4 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew connectedDebugAndroidTest
+          script: adb wait-for-device && ./gradlew connectedDebugAndroidTest
