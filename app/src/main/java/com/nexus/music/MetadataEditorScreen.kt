@@ -1483,7 +1483,7 @@ private val recoveryCopiesSaver = listSaver<List<RecoveryCopy>, String>(
     }
 )
 
-private class RecoveryCopyAvailableException(
+internal class RecoveryCopyAvailableException(
     val originalFile: File,
     writeError: Exception,
     val restoreError: Exception? = null
@@ -1500,10 +1500,10 @@ private class RecoveryCopyAvailableException(
     }
 }
 
-private class MediaWriteAccessException(val securityException: SecurityException) :
+internal class MediaWriteAccessException(val securityException: SecurityException) :
     IOException("A escrita do arquivo exige autorização do Android.", securityException)
 
-private fun findMediaWriteAccessException(error: Throwable): MediaWriteAccessException? {
+internal fun findMediaWriteAccessException(error: Throwable): MediaWriteAccessException? {
     var cause: Throwable? = error
     while (cause != null) {
         if (cause is MediaWriteAccessException) return cause
@@ -1512,17 +1512,17 @@ private fun findMediaWriteAccessException(error: Throwable): MediaWriteAccessExc
     return null
 }
 
-private fun displayName(context: Context, uri: Uri): String? {
+internal fun displayName(context: Context, uri: Uri): String? {
     return context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
     }
 }
 
-private fun isMediaStoreUri(uri: Uri): Boolean =
+internal fun isMediaStoreUri(uri: Uri): Boolean =
     uri.scheme == "content" && uri.authority == "media"
 
 @RequiresApi(Build.VERSION_CODES.Q)
-private object Api29MediaWrite {
+internal object Api29MediaWrite {
     fun isRecoverable(error: SecurityException): Boolean = error is RecoverableSecurityException
 
     fun consentIntentSender(error: Throwable): IntentSender {
@@ -1534,7 +1534,7 @@ private object Api29MediaWrite {
     }
 }
 
-private fun mediaStoreWriteIntentSender(context: Context, uris: List<Uri>): IntentSender {
+internal fun mediaStoreWriteIntentSender(context: Context, uris: List<Uri>): IntentSender {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         require(uris.isNotEmpty() && uris.all(::isMediaStoreUri))
         return Api30MediaWrite.writeIntentSender(context, uris)
@@ -1549,7 +1549,7 @@ private object Api30MediaWrite {
         MediaStore.createWriteRequest(context.contentResolver, uris).intentSender
 }
 
-private fun writeConsentIntentSender(
+internal fun writeConsentIntentSender(
     context: Context,
     uri: Uri,
     error: Throwable,
@@ -1568,7 +1568,7 @@ private fun writeConsentIntentSender(
     }
 }
 
-private fun mediaStoreDataPath(context: Context, uri: Uri): String? = runCatching {
+internal fun mediaStoreDataPath(context: Context, uri: Uri): String? = runCatching {
     context.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) else null
     }
@@ -1577,10 +1577,16 @@ private fun mediaStoreDataPath(context: Context, uri: Uri): String? = runCatchin
 /**
  * Edits a private working copy, retains the original bytes separately, writes
  * to the selected URI, then reopens and compares every byte before reporting
- * success. Any failed write-back retains the original copy for visible export,
- * whether automatic rollback succeeded or not.
+ * success. An optional tag verifier runs while the original copy is still
+ * available; a failed verification restores the original bytes and preserves
+ * the recovery copy for visible export.
  */
-private fun writeEditedTagFile(context: Context, uri: Uri, edit: (Tag) -> Unit): String? {
+internal fun writeEditedTagFile(
+    context: Context,
+    uri: Uri,
+    verify: ((Tag) -> Unit)? = null,
+    edit: (Tag) -> Unit
+): String? {
     val originalCopy = copyToCache(context, uri)
     var workingCopy: File? = null
     var preserveOriginal = false
@@ -1603,6 +1609,26 @@ private fun writeEditedTagFile(context: Context, uri: Uri, edit: (Tag) -> Unit):
             // itself. A SecurityException from read-back/verification stays a
             // plain verification error and must not trigger permission UI.
             throw RecoveryCopyAvailableException(originalCopy, error)
+        }
+        if (verify != null) {
+            try {
+                val readBack = copyToCache(context, uri)
+                try {
+                    verify(AudioFileIO.read(readBack).tagOrCreateAndSetDefault)
+                } finally {
+                    readBack.delete()
+                }
+            } catch (verificationError: Exception) {
+                try {
+                    copyFileToUri(context, uri, originalCopy) { }
+                    verifyUriMatchesFile(context, uri, originalCopy)
+                } catch (restoreError: Exception) {
+                    preserveOriginal = true
+                    throw RecoveryCopyAvailableException(originalCopy, verificationError, restoreError)
+                }
+                preserveOriginal = true
+                throw RecoveryCopyAvailableException(originalCopy, verificationError)
+            }
         }
         return mediaStoreDataPath(context, uri)
     } finally {
@@ -1696,7 +1722,7 @@ private fun recoveryDocumentName(originalName: String): String {
     }
 }
 
-private fun copyToCache(context: Context, uri: Uri): File {
+internal fun copyToCache(context: Context, uri: Uri): File {
     // Jaudiotagger detects the format from the file extension, but downloads
     // often lie about it (Opus/M4A audio saved as ".mp3"). Sniff the real
     // container from the first bytes first; fall back to name, then MIME.
@@ -1780,7 +1806,7 @@ internal fun sniffAudioExtension(header: ByteArray): String? {
     }
 }
 
-private fun resizeCover(source: Bitmap): Bitmap {
+internal fun resizeCover(source: Bitmap): Bitmap {
     val maxSide = 1200f
     val scale = minOf(1f, maxSide / maxOf(source.width, source.height))
     if (scale >= 1f) return source
@@ -1788,7 +1814,7 @@ private fun resizeCover(source: Bitmap): Bitmap {
         (source.height * scale).toInt().coerceAtLeast(1), true)
 }
 
-private fun writeField(tag: Tag, key: FieldKey, value: String) {
+internal fun writeField(tag: Tag, key: FieldKey, value: String) {
     tag.deleteField(key)
     if (value.isNotBlank()) tag.setField(key, value.trim())
 }
