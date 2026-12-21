@@ -1535,9 +1535,12 @@ private object Api29MediaWrite {
 }
 
 private fun mediaStoreWriteIntentSender(context: Context, uris: List<Uri>): IntentSender {
-    check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-    require(uris.isNotEmpty() && uris.all(::isMediaStoreUri))
-    return Api30MediaWrite.writeIntentSender(context, uris)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        require(uris.isNotEmpty() && uris.all(::isMediaStoreUri))
+        return Api30MediaWrite.writeIntentSender(context, uris)
+    } else {
+        throw UnsupportedOperationException("MediaStore write requests require Android 11 or later.")
+    }
 }
 
 @RequiresApi(Build.VERSION_CODES.R)
@@ -1553,8 +1556,11 @@ private fun writeConsentIntentSender(
     path: MediaWriteConsentPath
 ): IntentSender = when (path) {
     MediaWriteConsentPath.RECOVERABLE_API_29 -> {
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-        Api29MediaWrite.consentIntentSender(error)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Api29MediaWrite.consentIntentSender(error)
+        } else {
+            throw UnsupportedOperationException("Recoverable MediaStore write consent requires Android 10 or later.")
+        }
     }
     MediaWriteConsentPath.MEDIASTORE_REQUEST_API_30_PLUS -> {
         require(isMediaStoreUri(uri)) { "A solicitação de escrita do MediaStore não se aplica ao URI selecionado." }

@@ -2,27 +2,28 @@
 
 Player Android de áudio local, pensado para bibliotecas grandes e para preservar a biblioteca, as playlists e o estado de reprodução. Repositório: [`Cysarnujon/music-player-android`](https://github.com/Cysarnujon/music-player-android).
 
-Status desta documentação: 2026-12-21. O estado publicado em `main` e o diff local não publicado são descritos separadamente; uma função existente apenas no diff não está disponível na versão publicada.
+Status desta documentação: 2026-12-21. `main` está publicado em `a5b7d5e`; a correção de lint está na branch `fix/mediastore-newapi-lint`, ainda sem commit ou push.
 
 ## Plano geral
 
 - Manter e evoluir o player Android priorizando reprodução local, desempenho em bibliotecas grandes, preservação dos dados e regressões controladas.
-- Continuar o trabalho diretamente sobre `main`, preservando o progresso recuperado. A base publicada é `555ecc3`; o diff local atual tem `MERGE_HEAD=6ffaccad` e ainda não foi publicado.
+- Preservar o progresso recuperado. Esta correção segue em branch/PR a partir do `main` publicado em `a5b7d5e`, sem push direto em `main`.
 - Metadados devem ser consultados localmente. Não usar AcoustID nem buscas online de metadados, mesmo com opt-in.
 - Separar sempre o que está publicado, o que está somente no diff, o que ainda está planejado e o que está bloqueado. Não declarar um gate como aprovado sem evidência correspondente.
 
 ## Funções previstas e estado
 
-### Publicado em `main` — `555ecc3`
+### Publicado em `main` — `a5b7d5e`
 
 - Leitura da biblioteca local via MediaStore, cache em Room v1, telas de Home e Biblioteca e reprodução/fila com Media3.
 - Importação/exportação M3U local com deduplicação estável.
-- Não há mixes jogáveis por artista na `main` publicada.
-- A `main` ainda contém `MusicRecognition.kt`, incluindo integração de reconhecimento/consulta online. Isso não atende à regra atual de metadados locais; a remoção aparece no diff local e ainda não foi publicada.
+- Mixes jogáveis por artista e as funcionalidades detalhadas abaixo já estão integrados.
+- `MusicRecognition.kt` não existe neste SHA; metadados permanecem locais, sem AcoustID ou busca online.
+- O Actions `50783993141` passou `testDebugUnitTest`, mas falhou em `lintDebug` com 4 erros `NewApi` e 7 avisos (19 avisos filtrados pela baseline). Os builds APK debug/release foram pulados após a falha.
 
-### Diff local, não publicado — base `main` + `MERGE_HEAD=6ffaccad`
+### Progresso integrado em `main` — `a5b7d5e`
 
-O merge e as alterações locais permanecem sem commit/push. As frentes presentes no diff incluem os itens abaixo; sua presença não significa que todo o conjunto esteja validado nem disponível na `main`:
+As funcionalidades abaixo foram integradas pelo merge `a5b7d5e`; as notas de validação não implicam aprovação de todos os gates:
 
 - **Biblioteca e Home:** Room v3/migrações, créditos de artistas persistidos e normalizados, consultas paginadas e ordenação, modos de exibição de faixas/grupos/playlists, seleção em lote, Info somente-leitura e prateleiras/mixes por categoria.
 - **Playlists:** playlists ordenadas e inteligentes, importação/exportação M3U, modos lista/grade/compacta e ações para salvar a fila atual como playlist.
@@ -31,32 +32,38 @@ O merge e as alterações locais permanecem sem commit/push. As frentes presente
 
 - **Artistas/Home:** revisão estática aprovada por QA. Os caminhos de busca, “Seus artistas” e mixes usam identidade normalizada e rótulo canônico; os mixes reúnem a coleção completa sem IDs duplicados e preservam a ordem antes do shuffle diário. O card envia à fila a faixa inicial e a coleção integral por `HomeMixPlaybackRequest`.
 - **Repeat:** revisão estática aprovada por QA para filas <501 e >=501 faixas, incluindo exatamente 501 e o retorno do Repeat All ao índice lógico zero. A validação em runtime segue pendente.
-- **Metadados:** o diff remove `MusicRecognition.kt`; a regra do projeto permanece consulta de metadados local, sem AcoustID ou busca online, inclusive opt-in.
+- **Metadados:** `MusicRecognition.kt` foi removido; a regra do projeto permanece consulta local, sem AcoustID ou busca online, inclusive opt-in.
 - **Teste focado dos mixes:** o DEV reportou 5 testes aprovados em harness Kotlin/JUnit isolado com `HomeMixes.kt`, `LocalMetadata.kt` e `HomeMixesTest.kt` reais e um stub mínimo de `MusicTrack`; QA não executou nem observou esse runner. Isso valida, conforme o reporte, o caminho puro focado, não substitui a suíte Gradle nem o build Android.
+
+### Correção de lint — branch local, ainda não publicada
+
+- Branch `fix/mediastore-newapi-lint`, baseada em `a5b7d5e`; contém correção dos 4 achados `NewApi` e teste de regressão para níveis API 24–28. A baseline não foi alterada.
+- Causa: `check(Build.VERSION.SDK_INT >= ...)` não é reconhecido pelo lint como guarda; as chamadas MediaStore API 29/30 foram movidas para ramos explícitos de versão.
+- Validação local observada: `:app:lintDebug` e `:app:testDebugUnitTest` terminaram com `BUILD SUCCESSFUL`. `:app:assembleDebug` estava `UP-TO-DATE`; `:app:assembleRelease` não foi concluído. A PR ainda precisa de Actions verde e revisão QA no mesmo SHA.
 
 ### Planejado / próximo passo
 
-- Revisão factual deste README pela QA: concluída.
-- Próximos gates: executar suíte Gradle, lint e builds em ambiente Android compatível; validar instalação e reprodução em dispositivo/emulador; testar Room v1→v3 sobre banco real.
+- Enviar a branch de correção e abrir PR para o Actions validar o SHA; QA revisará o mesmo diff congelado. Só mesclar após Actions verde e revisão aprovada.
+- Validar instalação e reprodução em dispositivo/emulador; testar Room v1→v3 sobre banco real.
 
 ### Bloqueado / não validado
 
-- A validação Gradle do diff atual está bloqueada em `:app:processDebugResources`: o AAPT2/Build Tools disponível é x86-64 e não executa no host ARM64 do Sandbox. A suíte JVM via Gradle e os builds debug/release não foram concluídos; `lintDebug` não foi executado. Nenhum desses gates está aprovado para o diff atual.
+- `:app:assembleRelease` não foi concluído localmente nesta correção. O Actions `50783993141` valida somente o SHA publicado `a5b7d5e`; os APKs foram pulados após a falha de lint. A validação completa da correção depende do Actions da PR.
 - Não há aparelho/emulador acessível para validar Room v1→v3 em banco real, instalação, reprodução em segundo plano, comportamento de Repeat em runtime ou screenshots do app executando.
 - QA registrou um risco a verificar em runtime: Activity e serviço podem tratar `STATE_ENDED` na mesma transição e, em uma corrida, disparar dois recarregamentos.
-- Os 5 testes focados reportados acima não equivalem à validação do Android completo. O run do GitHub Actions `49501066410` pertence à branch `feat/editor-novo`/SHA `6ffaccad`, não valida o merge local atual.
+- Os 5 testes focados reportados acima não equivalem à validação do Android completo. O run `49501066410` pertence à branch `feat/editor-novo`/SHA `6ffaccad`; não valida o merge `a5b7d5e` nem esta correção.
 
 ## Etapas, contribuições, estado e próximos passos
 
-1. **Descoberta e plano — Pesquisador de Produto e Planejador:** compararam `main` com o diff local e definiram o aceite dos mixes, incluindo variantes de grafia, créditos múltiplos, IDs únicos, ordem estável e payload Home→fila. **Estado:** concluído para esta rodada. **Próximo:** gates de suíte Gradle/build, validação em dispositivo e Room runtime.
-2. **Implementação — DEV:** corrigiu o agrupamento canônico e o payload enviado à fila, preservando as demais alterações locais. **Estado:** correção focada implementada; o DEV reportou 5 testes isolados aprovados, não executados independentemente por QA; sem commit/push. **Próximo:** gates de suíte Gradle/build, validação em dispositivo e Room runtime.
-3. **Revisão estática e documental — QA Android/Release:** aprovou estaticamente os caminhos Artistas/Home e Repeat e confirmou a precisão factual deste README; registrou separadamente os limites de runtime/build. **Estado:** revisão estática e factual concluída. **Próximo:** gates de suíte Gradle/build, validação em dispositivo e Room runtime.
+1. **Descoberta e plano — Pesquisador de Produto e Planejador:** definiram o aceite dos mixes, incluindo variantes de grafia, créditos múltiplos, IDs únicos, ordem estável e payload Home→fila. **Estado:** concluído e integrado em `a5b7d5e`.
+2. **Implementação — DEV:** corrigiu o agrupamento canônico e o payload enviado à fila, preservando as demais alterações. **Estado:** progresso publicado em `a5b7d5e`; a correção de lint está na branch local e `lintDebug`/testes unitários passaram localmente.
+3. **Revisão estática e documental — QA Android/Release:** aprovou os caminhos Artistas/Home e Repeat e revisou a precisão factual do README anterior. **Estado:** a revisão independente da correção de lint segue pendente.
 4. **UI/UX — Designer:** não houve alteração visual no residual de mixes/Repeat desta rodada; mockup e auditoria por screenshot não foram produzidos. **Estado:** não aplicável ao fix funcional em análise; verificação visual do app segue bloqueada pelo ambiente Android.
-5. **Coordenação e publicação — Coordenador:** manteve o escopo e determinou que este ciclo não inclua commit/push. **Estado:** publicação suspensa nesta rodada. **Próximo:** resolver os bloqueios de validação antes de reconsiderar publicação.
+5. **Coordenação e publicação — Coordenador:** determinou branch/PR para esta correção. **Estado:** branch local criada; próximo passo é commit/push da branch e revisão no PR; merge só com Actions verde e aprovação QA no mesmo SHA.
 
-## Stack do diff local
+## Stack técnica
 
-As versões abaixo descrevem o estado local do projeto, não uma afirmação de que todas essas alterações já estejam em `main`:
+As versões abaixo descrevem o estado publicado e a branch local de correção:
 
 | Camada | Tecnologia |
 | --- | --- |
@@ -82,10 +89,10 @@ app/src/main/java/com/nexus/music/
   data/                    Room e sincronização com MediaStore
 ```
 
-No diff local, `HomeMixes.kt`, `ArtistNames.kt` e `LocalMetadata.kt` concentram
-os novos mixes e a resolução local de créditos de artistas. O serviço mantém
+Em `main`, `HomeMixes.kt`, `ArtistNames.kt` e `LocalMetadata.kt` concentram
+os mixes e a resolução local de créditos de artistas. O serviço mantém
 ExoPlayer/MediaSession em foreground service `mediaPlayback`, e a UI conversa
-com ele pelo `MediaController`. No diff, a fila lógica completa continua
+com ele pelo `MediaController`. A fila lógica completa continua
 disponível na tela de fila; a timeline entregue ao player usa uma janela de até
 501 faixas (±250 ao redor da atual).
 

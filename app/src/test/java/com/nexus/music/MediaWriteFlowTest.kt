@@ -18,6 +18,14 @@ class MediaWriteFlowTest {
     }
 
     @Test
+    fun minSdkRangeNeverRoutesToMediaStoreConsent() {
+        for (apiLevel in 24..28) {
+            assertTrue(mediaWriteConsentPath(apiLevel, true, true, true) == null)
+            assertTrue(mediaWriteConsentPath(apiLevel, true, false, true) == null)
+        }
+    }
+
+    @Test
     fun api30AndNewerUseWriteRequestOnlyAfterMediaStoreSecurityFailure() {
         assertTrue(
             mediaWriteConsentPath(30, true, false, true) ==
