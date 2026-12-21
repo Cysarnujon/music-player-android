@@ -8,7 +8,7 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsProvider
 import java.io.File
 
-/** Minimal test-only SAF provider exposing one writable WAV document. */
+/** Minimal test-only SAF provider that lazily seeds one writable WAV document. */
 internal class SmokeDocumentsProvider : DocumentsProvider() {
     override fun onCreate(): Boolean = true
 
@@ -22,7 +22,7 @@ internal class SmokeDocumentsProvider : DocumentsProvider() {
                     DocumentsContract.Root.COLUMN_TITLE -> "Smoke test documents"
                     DocumentsContract.Root.COLUMN_FLAGS -> DocumentsContract.Root.FLAG_LOCAL_ONLY
                     DocumentsContract.Root.COLUMN_MIME_TYPES -> "audio/*"
-                    DocumentsContract.Root.COLUMN_AVAILABLE_BYTES -> fixtureFile().parentFile?.usableSpace ?: 0L
+                    DocumentsContract.Root.COLUMN_AVAILABLE_BYTES -> ensureFixture().parentFile?.usableSpace ?: 0L
                     else -> null
                 }
             }.toTypedArray())
@@ -55,12 +55,12 @@ internal class SmokeDocumentsProvider : DocumentsProvider() {
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         require(documentId == DOCUMENT_ID)
-        return ParcelFileDescriptor.open(fixtureFile(), ParcelFileDescriptor.parseMode(mode))
+        return ParcelFileDescriptor.open(ensureFixture(), ParcelFileDescriptor.parseMode(mode))
     }
 
     private fun documentRow(documentId: String, columns: Array<String>): Array<Any?> {
         val isRoot = documentId == ROOT_ID
-        val file = fixtureFile()
+        val file = ensureFixture()
         return columns.map { column ->
             when (column) {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID -> documentId
@@ -69,7 +69,10 @@ internal class SmokeDocumentsProvider : DocumentsProvider() {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME -> if (isRoot) "Smoke" else FILE_NAME
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED -> if (isRoot) 0L else file.lastModified()
                 DocumentsContract.Document.COLUMN_FLAGS ->
-                    if (isRoot) 0 else DocumentsContract.Document.FLAG_SUPPORTS_WRITE
+                    if (isRoot) 0 else (
+                        DocumentsContract.Document.FLAG_SUPPORTS_WRITE or
+                            DocumentsContract.Document.FLAG_SUPPORTS_DELETE
+                        )
                 DocumentsContract.Document.COLUMN_SIZE -> if (isRoot) 0L else file.length()
                 else -> null
             }
@@ -77,6 +80,13 @@ internal class SmokeDocumentsProvider : DocumentsProvider() {
     }
 
     private fun fixtureFile(): File = File(requireNotNull(context).cacheDir, FILE_NAME)
+
+    private fun ensureFixture(): File = fixtureFile().apply {
+        if (!exists()) {
+            parentFile?.mkdirs()
+            writeBytes(SmokeAudio.wavBytes())
+        }
+    }
 
     companion object {
         const val AUTHORITY = "com.nexus.music.smoke-test-documents"

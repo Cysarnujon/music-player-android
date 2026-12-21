@@ -6,6 +6,7 @@
             android:authorities="com.nexus.music.smoke-test-documents"
             android:exported="true"
             android:grantUriPermissions="true"
+            android:process=":smoke_documents"
             android:permission="android.permission.MANAGE_DOCUMENTS" />
     </application>
 </manifest>
