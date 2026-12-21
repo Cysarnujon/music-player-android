@@ -13,6 +13,7 @@ android {
         applicationId = "com.nexus.music"
         minSdk = 24
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // CI bumps these via env (VERSION_CODE/VERSION_NAME); local builds
         // default to 1 / 1.0.0.
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
@@ -87,6 +88,10 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("net.jthink:jaudiotagger:3.0.1")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     if (System.getProperty("os.arch") == "aarch64") {
         testRuntimeOnly("org.conscrypt:conscrypt-openjdk-uber:2.6.0")
     }
