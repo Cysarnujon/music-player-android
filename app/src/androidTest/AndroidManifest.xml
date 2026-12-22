@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="com.nexus.music.fixturewriter.permission.ACCESS_FIXTURES" />
+
+    <application>
+        <provider
+            android:name="com.nexus.music.SmokeDocumentsProvider"
+            android:authorities="com.nexus.music.smoke-test-documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:process=":smoke_documents"
+            android:permission="android.permission.MANAGE_DOCUMENTS" />
+    </application>
+</manifest>

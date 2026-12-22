@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "NexusMusic"
 include(":app")
+include(":fixture-writer")

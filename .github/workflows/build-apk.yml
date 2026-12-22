@@ -2,8 +2,10 @@ name: Build Nexus Music APK
 
 on:
   push:
-    branches: [main, "feat/**", "fix/**"]
+    branches: [main]
+    tags: ["*"]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -54,3 +56,230 @@ jobs:
           name: Nexus-Music-APK-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  android-smoke:
+    name: Android smoke (API 29 then 34)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Enable KVM device permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Set up Android SDK tooling
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+      - name: Install Android Emulator SDK package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk_root"
+          export ANDROID_SDK_ROOT="$sdk_root"
+          sdkmanager --install emulator
+      - name: Verify KVM hardware acceleration before boot
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -c /dev/kvm ]]; then
+            echo "KVM probe failed: /dev/kvm is missing after applying the udev rule."
+            exit 1
+          fi
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo "KVM probe failed: /dev/kvm is not readable and writable by this runner."
+            ls -l /dev/kvm
+            exit 1
+          fi
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          "$sdk_root/emulator/emulator" -accel-check
+      - name: Prepare API 29 per-test diagnostic
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/api29-smoke-diagnostic.sh" <<'BASH'
+          #!/usr/bin/env bash
+          set -uo pipefail
+
+          diagnostics="$RUNNER_TEMP/api29-smoke-diagnostics"
+          mkdir -p "$diagnostics"
+
+          collect_diagnostics() {
+            local label="$1"
+            timeout 20s adb logcat -d -v threadtime > "$diagnostics/$label-logcat.txt" 2>&1 || true
+            timeout 20s adb shell dumpsys activity > "$diagnostics/$label-activity.txt" 2>&1 || true
+            timeout 20s adb shell ps -A > "$diagnostics/$label-device-processes.txt" 2>&1 || true
+            ps auxww > "$diagnostics/$label-runner-processes.txt" 2>&1 || true
+          }
+
+          on_exit() {
+            local result=$?
+            trap - EXIT
+            collect_diagnostics final
+            exit "$result"
+          }
+          trap on_exit EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          timeout 60s adb wait-for-device || exit $?
+          timeout --kill-after=10s 600s ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :fixture-writer:assembleDebug || exit $?
+          timeout 60s adb install -r fixture-writer/build/outputs/apk/debug/fixture-writer-debug.apk || exit $?
+
+          tests=(
+            'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeAcceptedAndTagsAreReread'
+            'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeDeclinedWithoutChangingTags'
+            'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWritePromptCanBeCancelledWithoutChangingTags'
+          )
+          failed=0
+          for test in "${tests[@]}"; do
+            name="${test##*#}"
+            echo "Running API 29 test: $test"
+            if timeout --kill-after=10s 120s ./gradlew --console=plain :app:connectedDebugAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.class="$test" > "$diagnostics/$name-gradle.txt" 2>&1; then
+              result=0
+            else
+              result=$?
+            fi
+            cat "$diagnostics/$name-gradle.txt"
+            if [[ "$result" -ne 0 ]] || ! grep -Eq 'Starting 1 tests? on ' "$diagnostics/$name-gradle.txt"; then
+              echo "$test: FAILED (exit $result or no single-test execution)" | tee -a "$diagnostics/summary.txt"
+              failed=1
+            else
+              echo "$test: PASS" | tee -a "$diagnostics/summary.txt"
+            fi
+            # Collect before force-stopping a timed-out test and before the action kills the emulator.
+            collect_diagnostics "$name"
+            timeout 15s adb shell am force-stop com.nexus.music.test || true
+            timeout 15s adb shell am force-stop com.nexus.music || true
+          done
+          exit "$failed"
+          BASH
+      - name: Run MediaStore instrumented smoke tests (API 29)
+        id: api29_smoke
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash "$RUNNER_TEMP/api29-smoke-diagnostic.sh"
+      - name: Upload API 29 diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-api29-diagnostics
+          path: ${{ runner.temp }}/api29-smoke-diagnostics
+          if-no-files-found: error
+
+      - name: Run SAF instrumented smoke test (API 29)
+        id: saf_smoke
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: adb wait-for-device && ./gradlew --console=plain :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.nexus.music.SafWriteSmokeTest
+
+      - name: Run MediaStore instrumented smoke tests (API 34)
+        id: api34_smoke
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -uo pipefail
+            diagnostics="$RUNNER_TEMP/api34-smoke-diagnostics"
+            mkdir -p "$diagnostics"
+
+            collect_diagnostics() {
+              local label="$1"
+              timeout 20s adb logcat -d -v threadtime > "$diagnostics/$label-logcat.txt" 2>&1 || true
+              timeout 20s adb shell dumpsys activity > "$diagnostics/$label-activity.txt" 2>&1 || true
+              timeout 20s adb shell ps -A > "$diagnostics/$label-device-processes.txt" 2>&1 || true
+              ps auxww > "$diagnostics/$label-runner-processes.txt" 2>&1 || true
+            }
+
+            on_exit() {
+              local result=$?
+              trap - EXIT
+              collect_diagnostics final
+              exit "$result"
+            }
+            trap on_exit EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+
+            timeout 60s adb wait-for-device || exit $?
+            timeout --kill-after=10s 600s ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :fixture-writer:assembleDebug || exit $?
+            timeout 60s adb install -r fixture-writer/build/outputs/apk/debug/fixture-writer-debug.apk || exit $?
+
+            test_class=com.nexus.music.MediaStoreApi34WriteSmokeTest
+            if timeout --kill-after=10s 120s ./gradlew --console=plain :app:connectedDebugAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.class="$test_class" > "$diagnostics/api34-gradle.txt" 2>&1; then
+              result=0
+            else
+              result=$?
+            fi
+            cat "$diagnostics/api34-gradle.txt"
+            if [[ "$result" -ne 0 ]] || ! grep -Eq 'Starting [0-9]+ tests? on ' "$diagnostics/api34-gradle.txt"; then
+              echo "$test_class: FAILED (exit $result or no instrumented tests started)" | tee -a "$diagnostics/summary.txt"
+              result=1
+            else
+              echo "$test_class: PASS" | tee -a "$diagnostics/summary.txt"
+            fi
+            collect_diagnostics api34
+            exit "$result"
+
+      - name: Upload API 34 diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-api34-diagnostics
+          path: ${{ runner.temp }}/api34-smoke-diagnostics
+          if-no-files-found: error
+
+      - name: Enforce all Android smoke gates
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          failed=0
+          if [[ "${{ steps.api29_smoke.outcome }}" != "success" ]]; then
+            echo "MediaStore API 29 did not pass (outcome: ${{ steps.api29_smoke.outcome }})"
+            failed=1
+          else
+            echo "MediaStore API 29: PASS"
+          fi
+          if [[ "${{ steps.saf_smoke.outcome }}" != "success" ]]; then
+            echo "SAF did not pass (outcome: ${{ steps.saf_smoke.outcome }})"
+            failed=1
+          else
+            echo "SAF: PASS"
+          fi
+          if [[ "${{ steps.api34_smoke.outcome }}" != "success" ]]; then
+            echo "MediaStore API 34 did not pass (outcome: ${{ steps.api34_smoke.outcome }})"
+            failed=1
+          else
+            echo "MediaStore API 34: PASS"
+          fi
+          exit "$failed"

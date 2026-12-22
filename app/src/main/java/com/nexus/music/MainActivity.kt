@@ -1559,6 +1559,7 @@ private fun NexusMusicApp() {
                     onLibraryItemDeleted = refreshAfterItemDeleted,
                     selectedTrackIds = librarySelectedTrackIds,
                     onSelectedTrackIdsChange = { librarySelectedTrackIds = it },
+                    onLibraryModified = { coroutineScope.launch { refreshLibrary(forceGenreRefresh = true) } },
                     drawerOpen = drawerState.isOpen
                 )
                 "Playlists" -> PlaylistScreen(
@@ -3268,6 +3269,7 @@ private fun CollectionScreen(
     onLibraryItemDeleted: (() -> Unit)? = null,
     selectedTrackIds: Set<Long>,
     onSelectedTrackIdsChange: (Set<Long>) -> Unit,
+    onLibraryModified: () -> Unit,
     drawerOpen: Boolean = false
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -3349,8 +3351,10 @@ private fun CollectionScreen(
     val compactTracks = tracksDisplayMode == "compacta"
     var showDisplayModeMenu by remember { mutableStateOf(false) }
     var showBulkPlaylistDialog by remember { mutableStateOf(false) }
+    var showBulkMetadataDialog by remember { mutableStateOf(false) }
+    var bulkMetadataTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     val selectedTracksForBatch = remember(tracks, selectedTrackIds) {
-        tracks.filter { it.id in selectedTrackIds }
+        selectBulkItems(tracks, selectedTrackIds) { it.id }
     }
     fun toggleTrackSelection(track: MusicTrack) {
         onSelectedTrackIdsChange(
@@ -3741,23 +3745,34 @@ private fun CollectionScreen(
             OverflowActionsMenu(actions = listOf("Atualizar coleção" to onRequestPermission))
         }
         if (selectedTrackIds.isNotEmpty()) {
-            Row(
+            Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(AccentTint).border(1.dp, AccentBorder, RoundedCornerShape(12.dp)).padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text("${selectedTracksForBatch.size} selecionadas", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = {
-                    selectedTracksForBatch.filter { it.id !in favoriteIds }.forEach(onToggleFavorite)
-                    onSelectedTrackIdsChange(emptySet())
-                }) { Text("Favoritar", color = Accent, fontSize = 11.sp) }
-                TextButton(onClick = { showBulkPlaylistDialog = true }) { Text("Playlist", color = Accent, fontSize = 11.sp) }
-                TextButton(onClick = {
-                    selectedTracksForBatch.firstOrNull()?.let { onPlay(it, selectedTracksForBatch) }
-                    onSelectedTrackIdsChange(emptySet())
-                }) { Text("Tocar", color = Accent, fontSize = 11.sp) }
-                IconButton(onClick = { onSelectedTrackIdsChange(emptySet()) }) {
-                    Icon(Icons.Rounded.Close, "Cancelar seleção", tint = Color.White)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text("${selectedTracksForBatch.size} selecionadas", color = Color.White, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        selectedTracksForBatch.filter { it.id !in favoriteIds }.forEach(onToggleFavorite)
+                        onSelectedTrackIdsChange(emptySet())
+                    }) { Text("Favoritar", color = Accent, fontSize = 10.sp) }
+                    TextButton(onClick = { showBulkPlaylistDialog = true }) { Text("Playlist", color = Accent, fontSize = 10.sp) }
+                    TextButton(onClick = {
+                        selectedTracksForBatch.firstOrNull()?.let { onPlay(it, selectedTracksForBatch) }
+                        onSelectedTrackIdsChange(emptySet())
+                    }) { Text("Tocar", color = Accent, fontSize = 10.sp) }
+                    IconButton(onClick = { onSelectedTrackIdsChange(emptySet()) }) {
+                        Icon(Icons.Rounded.Close, "Cancelar seleção", tint = Color.White)
+                    }
+                }
+                if (selectedTracksForBatch.size >= 2) {
+                    TextButton(onClick = {
+                        bulkMetadataTracks = selectedTracksForBatch.toList()
+                        showBulkMetadataDialog = true
+                    }, modifier = Modifier.align(Alignment.End)) { Text("Editar tags", color = Accent, fontSize = 11.sp) }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -4298,6 +4313,16 @@ private fun CollectionScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showBulkPlaylistDialog = false }) { Text("Fechar") } }
+        )
+    }
+    if (showBulkMetadataDialog) {
+        BulkMetadataEditorDialog(
+            tracks = bulkMetadataTracks,
+            onDismiss = {
+                showBulkMetadataDialog = false
+                bulkMetadataTracks = emptyList()
+            },
+            onLibraryModified = onLibraryModified
         )
     }
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission
+        android:name="com.nexus.music.fixturewriter.permission.ACCESS_FIXTURES"
+        android:protectionLevel="signature" />
+
+    <application android:label="Nexus MediaStore fixture writer">
+        <receiver
+            android:name=".FixtureWriterReceiver"
+            android:exported="true"
+            android:permission="com.nexus.music.fixturewriter.permission.ACCESS_FIXTURES">
+            <intent-filter>
+                <action android:name="com.nexus.music.fixturewriter.CREATE" />
+                <action android:name="com.nexus.music.fixturewriter.PUBLISH" />
+                <action android:name="com.nexus.music.fixturewriter.DELETE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
