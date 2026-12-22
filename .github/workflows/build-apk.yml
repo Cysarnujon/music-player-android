@@ -134,7 +134,8 @@ jobs:
           trap 'exit 143' TERM
 
           timeout 60s adb wait-for-device || exit $?
-          timeout --kill-after=10s 600s ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest || exit $?
+          timeout --kill-after=10s 600s ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :fixture-writer:assembleDebug || exit $?
+          timeout 60s adb install -r fixture-writer/build/outputs/apk/debug/fixture-writer-debug.apk || exit $?
 
           tests=(
             'com.nexus.music.MediaStoreApi29WriteSmokeTest#recoverableWriteCanBeAcceptedAndTagsAreReread'
@@ -178,12 +179,11 @@ jobs:
           script: bash "$RUNNER_TEMP/api29-smoke-diagnostic.sh"
       - name: Upload API 29 diagnostics
         if: ${{ always() }}
-        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: android-smoke-api29-diagnostics
           path: ${{ runner.temp }}/api29-smoke-diagnostics
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Run SAF instrumented smoke test (API 29)
         id: saf_smoke
@@ -207,7 +207,57 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: adb wait-for-device && ./gradlew --console=plain :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.nexus.music.MediaStoreApi34WriteSmokeTest
+          script: |
+            set -uo pipefail
+            diagnostics="$RUNNER_TEMP/api34-smoke-diagnostics"
+            mkdir -p "$diagnostics"
+
+            collect_diagnostics() {
+              local label="$1"
+              timeout 20s adb logcat -d -v threadtime > "$diagnostics/$label-logcat.txt" 2>&1 || true
+              timeout 20s adb shell dumpsys activity > "$diagnostics/$label-activity.txt" 2>&1 || true
+              timeout 20s adb shell ps -A > "$diagnostics/$label-device-processes.txt" 2>&1 || true
+              ps auxww > "$diagnostics/$label-runner-processes.txt" 2>&1 || true
+            }
+
+            on_exit() {
+              local result=$?
+              trap - EXIT
+              collect_diagnostics final
+              exit "$result"
+            }
+            trap on_exit EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+
+            timeout 60s adb wait-for-device || exit $?
+            timeout --kill-after=10s 600s ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :fixture-writer:assembleDebug || exit $?
+            timeout 60s adb install -r fixture-writer/build/outputs/apk/debug/fixture-writer-debug.apk || exit $?
+
+            test_class=com.nexus.music.MediaStoreApi34WriteSmokeTest
+            if timeout --kill-after=10s 120s ./gradlew --console=plain :app:connectedDebugAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.class="$test_class" > "$diagnostics/api34-gradle.txt" 2>&1; then
+              result=0
+            else
+              result=$?
+            fi
+            cat "$diagnostics/api34-gradle.txt"
+            if [[ "$result" -ne 0 ]] || ! grep -Eq 'Starting [0-9]+ tests? on ' "$diagnostics/api34-gradle.txt"; then
+              echo "$test_class: FAILED (exit $result or no instrumented tests started)" | tee -a "$diagnostics/summary.txt"
+              result=1
+            else
+              echo "$test_class: PASS" | tee -a "$diagnostics/summary.txt"
+            fi
+            collect_diagnostics api34
+            exit "$result"
+
+      - name: Upload API 34 diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-api34-diagnostics
+          path: ${{ runner.temp }}/api34-smoke-diagnostics
+          if-no-files-found: error
 
       - name: Enforce all Android smoke gates
         if: ${{ always() }}
