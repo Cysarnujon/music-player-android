@@ -263,6 +263,7 @@ private class WriteSmokeHarness {
     private val createdMediaNames = mutableListOf<String>()
     private val shellPackage = "com.android.shell"
     private val audioCollection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    private val filesCollection = MediaStore.Files.getContentUri("external")
     private val smokeDirectory = "/sdcard/${Environment.DIRECTORY_MUSIC}/CueSmoke"
 
     fun grantAudioReadPermission() {
@@ -294,6 +295,8 @@ private class WriteSmokeHarness {
         )
         val targetBeforePublish = queryTargetFixtureRowsByName(displayName)
         val shellBeforePublish = queryShellFixtureRowsByName(displayName)
+        val targetFilesBeforePublish = queryTargetFixtureRowsByName(displayName, filesCollection)
+        val shellFilesBeforePublish = queryShellFixtureRowsByName(displayName, filesCollection)
         val publishOutput = runShellCommand(
             """
             exec 2>&1
@@ -304,15 +307,21 @@ private class WriteSmokeHarness {
         )
         val targetAfterPublish = queryTargetFixtureRowsByName(displayName)
         val shellAfterPublish = queryShellFixtureRowsByName(displayName)
+        val targetFilesAfterPublish = queryTargetFixtureRowsByName(displayName, filesCollection)
+        val shellFilesAfterPublish = queryShellFixtureRowsByName(displayName, filesCollection)
         val insertUri = Regex("content://\\S+").find(shellOutput)?.value ?: "<URI not present in insert output>"
         val fixtureDiagnostics = """
             shellInsertAndWriteOutput=$shellOutput
             reportedInsertUri=$insertUri
             targetQueryByNameBeforePublish=$targetBeforePublish
             shellQueryByNameBeforePublish=$shellBeforePublish
+            targetFilesQueryByNameBeforePublish=$targetFilesBeforePublish
+            shellFilesQueryByNameBeforePublish=$shellFilesBeforePublish
             shellPublishOutput=$publishOutput
             targetQueryByNameAfterPublish=$targetAfterPublish
             shellQueryByNameAfterPublish=$shellAfterPublish
+            targetFilesQueryByNameAfterPublish=$targetFilesAfterPublish
+            shellFilesQueryByNameAfterPublish=$shellFilesAfterPublish
         """.trimIndent()
         assertTrue(
             "Shell did not finish inserting and writing the MediaStore fixture. $fixtureDiagnostics",
@@ -363,18 +372,27 @@ private class WriteSmokeHarness {
         ).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
     }
 
-    private fun queryTargetFixtureRowsByName(displayName: String): String {
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.RELATIVE_PATH,
-            MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
-            MediaStore.MediaColumns.IS_PENDING
-        )
+    private fun queryTargetFixtureRowsByName(displayName: String, collection: Uri = audioCollection): String {
+        val projection = buildList {
+            addAll(
+                listOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.MIME_TYPE
+                )
+            )
+            if (collection == filesCollection) add(MediaStore.Files.FileColumns.MEDIA_TYPE)
+            addAll(
+                listOf(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+                    MediaStore.MediaColumns.IS_PENDING
+                )
+            )
+        }.toTypedArray()
         return runCatching {
             target.contentResolver.query(
-                audioCollection,
+                collection,
                 projection,
                 "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
                 arrayOf(displayName),
@@ -395,13 +413,25 @@ private class WriteSmokeHarness {
         }
     }
 
-    private fun queryShellFixtureRowsByName(displayName: String): String {
+    private fun queryShellFixtureRowsByName(
+        displayName: String,
+        collection: Uri = audioCollection
+    ): String {
         val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}='$displayName'"
+        val projection = buildList {
+            add("_id")
+            add("_display_name")
+            add("mime_type")
+            if (collection == filesCollection) add("media_type")
+            add("relative_path")
+            add("owner_package_name")
+            add("is_pending")
+        }.joinToString(":")
         return runShellCommand(
             """
             exec 2>&1
-            content query --uri '$audioCollection' \
-                --projection _id:_display_name:mime_type:relative_path:owner_package_name:is_pending \
+            content query --uri '$collection' \
+                --projection $projection \
                 --where "$selection"
             """.trimIndent()
         )
